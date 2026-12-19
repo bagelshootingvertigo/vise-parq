@@ -139,7 +139,7 @@ The game must be closed: while it runs, the files are locked.
    ```
    vise-parq-garage: loaded 0.3.1 on game build 1.0.2.1
    vise-plate: loaded 0.2.1, title 1.0.2.1 found
-   vise_parq: 0.3.6 loaded: 80 car parks
+   vise_parq: 0.3.7 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 

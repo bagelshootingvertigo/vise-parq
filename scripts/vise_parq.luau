@@ -7,7 +7,7 @@
 local Core = require("vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.3.6"
+local VERSION = "0.3.7"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -1037,7 +1037,9 @@ books_step = function(ped: string)
                 local was = booked[o.key]
                 booked[o.key] = id
                 if id == "" then
-                    if o.car then
+                    -- A car you see standing in the bay keeps its plate on the sign even when the game's books do not
+                    -- have it (yet): otherwise seeing it and the books took turns putting the plate on and off.
+                    if o.car and bay_read[o.key] == nil then
                         log(string.format("bay %s: no car of yours belongs here now: the plate comes off", o.key))
                         o.car = nil
                         dirty = true
@@ -1083,7 +1085,10 @@ local function bays_step(park: number?, px: number, py: number, pz: number)
                         return
                     end
                 end
-            elseif booked[o.key] == nil and o.car and garage_park == park and clock - garage_since > 12
+            else
+                bay_read[o.key] = nil -- the car seen there has gone: the books may take the plate off again
+            end
+            if not veh and booked[o.key] == nil and o.car and garage_park == park and clock - garage_since > 12
                 and (b.x - px) ^ 2 + (b.y - py) ^ 2 + (b.z - pz) ^ 2 < 50 * 50 then
                 log(string.format("bay %s: no car in it: the plate comes off", o.key))
                 o.car = nil

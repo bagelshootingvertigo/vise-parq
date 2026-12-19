@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7-alpha
+
+- **No more flickering plate on the sign:** a car standing in your bay that the game's garage does not hold (yet) keeps its plate on the sign. Before, seeing the car and the game's garage took turns putting the plate on and off, and Parq saved your bays each time. Once the car drives off, the plate comes off as before.
+
 ## 0.3.6-alpha
 
 - **Controller in the log:** when you open the app, `vise.log` says which controller VISE reads, its type and whether through SDL3 or XInput (`vise_parq: controller: connected, type dualsense, read through sdl3, …`). The line comes again only when that changes. If the app does not react to your pad, please send this line with your issue.

@@ -4,7 +4,7 @@
 
 The first public test version of Parq.
 
-- Phone app in the game's own look: My bays and Buy tabs, floor plans per level, start screen, own sounds for choose, move, tab switch, back, buy and sell.
+- Phone app in the game's own look: My spots and Buy tabs, floor plans per level, start screen, own sounds for choose, move, tab switch, back, buy and sell.
 - 80 multi-storey car parks with prices by area, floor and free neighbours.
 - Bays for sale and your own stay free of the game's cars near you.
 - Your bays become garage spots of the game (`vise-parq-garage` 0.3.0: 16 garages, 20 car slots each).

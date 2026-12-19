@@ -162,6 +162,7 @@ local function native(name: string, sig: string, ...: any): ...any
         return
     end
     if name == "ENTITY::SET_ENTITY_HEADING" then local e = W.ents[a[1]] if e then e.h = a[2] end return end
+    if name == "ENTITY::SET_ENTITY_COLLISION" then local e = W.ents[a[1]] if e then e.solid = a[2] end return end
     if name == "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS" then
         local e = W.ents[a[1]]
         local c, s = math.cos(e.h), math.sin(e.h)
@@ -362,6 +363,11 @@ check(shows("nebeneinander"), "the section is shown: side by side")
 local price = Core.price(bay, (function()
     local s = table.clone(Core.offers(P, 77)) return s end)())
 check(shows(Core.format_price(price)), "its price " .. Core.format_price(price))
+-- a holder left by an earlier run, at the back line on both sides: the one where the sign comes goes away
+local strays = {
+    new_obj("obj", "0x2D1F35929C823C3F", bay.x - bay.ay * bay.d, bay.y + bay.ax * bay.d, bay.z + 0.5),
+    new_obj("obj", "0x2D1F35929C823C3F", bay.x + bay.ay * bay.d, bay.y - bay.ax * bay.d, bay.z + 0.5),
+}
 -- 4. buy: A on the bay asks, "Nein" first
 local cash0 = W.cash
 press("A")
@@ -395,6 +401,19 @@ for _, e in W.ents do
     if type(e.model) == "string" and Core.PLATES.glyphs["0I" .. "F7A36823"] and e.model == Core.PLATES.glyphs["0I" .. "F7A36823"] then letters += 1 end
 end
 check(signs == 1, "one sign at the bay: " .. signs)
+check((W.ents[strays[1]] == nil) ~= (W.ents[strays[2]] == nil), "the holder left by an earlier run beside the sign is taken away")
+local solid_ok = true
+for _, e in W.ents do
+    if e.kind == "obj" and (e.solid == true) ~= (e.model == "0x1DF2474A8E400C44") then solid_ok = false end
+end
+check(solid_ok, "only the sign's pole is solid, not its plate or holder")
+do -- the sign stands at the back of its bay, facing the lane: on the side its heading says
+    local sg: any = nil
+    for _, e in W.ents do if e.model == "0x1DF2474A8E400C44" then sg = e end end
+    local v = -(sg.x - bay.x) * bay.ay + (sg.y - bay.y) * bay.ax
+    local fh = math.abs(math.sin(sg.h - bay.h)) < 1e-3 and math.cos(sg.h - bay.h) > 0
+    check((v > 0) == fh, "the sign faces the way its side says")
+end
 check(W.ents[CAR] ~= nil, "your car was not swept away")
 local parts = 0
 for _, e in W.ents do if e.kind == "obj" then parts += 1 end end

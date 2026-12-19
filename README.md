@@ -139,7 +139,7 @@ The game must be closed: while it runs, the files are locked.
    ```
    vise-parq-garage: loaded 0.3.1 on game build 1.0.2.1
    vise-plate: loaded 0.2.1, title 1.0.2.1 found
-   vise_parq: 0.3.7 loaded: 80 car parks
+   vise_parq: 0.3.8 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 
@@ -180,6 +180,7 @@ Settings sit at the top of `bin\scripts\vise_parq.luau` (`SETTINGS`). You don't 
 ## Known issues (alpha)
 
 - **Dark streak on the sign.** At some sun angles the reserved sign and its pole show a dark vertical streak or a dark side. It is a model problem (the sign model is built mirrored); a fix is in work.
+- **No collision on the sign.** You and cars pass through the sign's pole: the sign model has no collision shape yet.
 - **Garages only on `1.0.2.1`.** The garage plugin works on the game's memory layout of build 1.0.2.1 and stays off on any other build. Bays can then still be bought, but the game does not keep cars in them.
 - **Controller in the app.** The app reads the pad through XInput, as VISE does: Xbox pads (and pads that show up as one) work. A PlayStation pad without an XInput layer may do nothing in the app; keyboard and mouse always work. When you open the app, `vise.log` says which controller VISE reads (`vise_parq: controller: …`): please add that line to your issue.
 - Found something else? Please open an [issue](https://github.com/bagelshootingvertigo/vise-parq/issues) with your `vise.log`.

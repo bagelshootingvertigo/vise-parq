@@ -7,7 +7,7 @@
 local Core = require("vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.3.7"
+local VERSION = "0.3.8"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -417,10 +417,61 @@ end
 
 local claimed: { [string]: boolean } = {} -- objects one of our signs holds
 
-local function put(e: string, x: number, y: number, z: number, heading: number, exact: boolean)
+
+-- Removes the objects of ours within r of a point that no sign holds: left by an earlier run of this script (a
+-- reload keeps the game's objects) or asked for and dropped before they came.
+local clear_ours: (number, number, number, number) -> number
+do
+-- Every model a sign is made of (pole, holder, plate backgrounds, letters).
+local OURS: { [string]: boolean } = { [string.upper(SIGN)] = true, [string.upper(HOLDER)] = true }
+for _, v in Core.PLATES.plates do
+    OURS[string.upper(v.model)] = true
+end
+for _, m in Core.PLATES.glyphs do
+    OURS[string.upper(m)] = true
+end
+clear_ours = function(x: number, y: number, z: number, r: number): number
+    local gone = 0
+    for _, kind in { 4, 3 } do
+        local ok, set = call("ITEMSETS::CREATE_ITEMSET", "b->i32", true)
+        if not ok or type(set) ~= "number" or set <= 0 then
+            return gone
+        end
+        call("ENTITY::_GET_ENTITIES_NEAR_POINT", "v3,f32,i32,i32->i32", x, y, z, r, set, kind)
+        local _, n = call("ITEMSETS::GET_ITEMSET_SIZE", "i32->i32", set)
+        local found = {}
+        for i = 0, math.min(tonumber(n) or 0, 64) - 1 do
+            local _, item = call("ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET", "i32,i32->i32", i, set)
+            local _, obj = call("MISC::_GET_OBJECT_FROM_INDEXED_ITEM", "i32->h", item)
+            if valid(obj) and not claimed[obj] then
+                local _, m = call("ENTITY::GET_ENTITY_MODEL", "h->u64", obj)
+                if type(m) == "string" and OURS[string.upper(m)] then
+                    table.insert(found, obj)
+                end
+            end
+        end
+        call("ITEMSETS::DESTROY_ITEMSET", "i32->", set)
+        for _, e in found do
+            call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", e, true, true)
+            local okd = call("OBJECT::DELETE_OBJECT", "buf->", hbuf(e))
+            if not okd then
+                call("ENTITY::DELETE_ENTITY", "buf->", hbuf(e))
+            end
+            gone += 1
+        end
+        if #found > 0 then
+            return gone
+        end
+    end
+    return gone
+end
+end
+
+-- solid: the sign's pole, which you and cars bump into; its plate and holder are not, so they never push it.
+local function put(e: string, x: number, y: number, z: number, heading: number, exact: boolean, solid: boolean)
     call("ENTITY::SET_ENTITY_AS_MISSION_ENTITY", "h,b,b->", e, true, true)
     call("ENTITY::FREEZE_ENTITY_POSITION", "h,b->", e, true)
-    call("ENTITY::SET_ENTITY_COLLISION", "h,b,b->", e, false, false)
+    call("ENTITY::SET_ENTITY_COLLISION", "h,b,b->", e, solid, false)
     call("ENTITY::SET_ENTITY_HEADING", "h,f32->", e, heading)
     local sx, sy, sz = x, y, z
     for _ = 1, if exact then 3 else 1 do
@@ -451,7 +502,8 @@ local function delete_object(e: string?)
 end
 
 -- Which side of a row the sign goes: the back, away from the lane. Rows stand back to back, or with their
--- back to a wall: a row of the same floor right behind one side marks that side as the back.
+-- back to a wall: a row of the same floor right behind one side marks that side as the back. A row in the same
+-- line (beside it, not behind it) says nothing about the back: it once turned the sign of such rows round.
 local back_side: { [string]: number } = {}
 local function sign_side(b: Core.Bay): number
     local k = b.park .. ":" .. b.row
@@ -468,7 +520,8 @@ local function sign_side(b: Core.Bay): number
             local dx, dy = o[1] - row[1], o[2] - row[2]
             local u, v = dx * b.ax + dy * b.ay, -dx * b.ay + dy * b.ax
             local par = math.abs(math.sin(o[4] - row[4])) < 0.2
-            if par and math.abs(u) < row[5] + o[5] and math.abs(v) < row[6] + o[6] + 3 and math.abs(v) < best then
+            if par and math.abs(u) < row[5] + o[5] and math.abs(v) > row[6] and math.abs(v) < row[6] + o[6] + 3
+                and math.abs(v) < best then
                 best = math.abs(v)
                 s = if v > 0 then 1 else -1
             end
@@ -484,6 +537,7 @@ type Shown = {
     sign: string?, asked: number, tries: number,
     plate_for: string, parts: { Part }, find_until: number,
     spotted: boolean, spot_since: number,
+    late: { Part }?, late_until: number, -- parts asked for but not found when they were dropped: removed when they come
 }
 local shown: { [string]: Shown } = {}
 
@@ -497,9 +551,17 @@ end
 
 local function drop_parts(s: Shown)
     for _, p in s.parts do
-        delete_object(p.ent)
+        if p.ent then
+            delete_object(p.ent)
+        elseif clock < s.find_until then
+            -- asked for, not there yet: when the game makes it, it would stand there on its own
+            s.late = s.late or {}
+            table.insert(s.late :: { Part }, p)
+            s.late_until = s.find_until + 10
+        end
     end
     s.parts = {}
+    s.find_until = 0
     s.plate_for = ""
 end
 
@@ -521,7 +583,7 @@ local function make_shown(o: Core.Owned): Shown?
         key = o.key, bay = b, sx = b.x + px * (b.d - Core.SIGN_IN), sy = b.y + py * (b.d - Core.SIGN_IN), sz = b.z - SIGN_FOOT,
         sh = if side > 0 then b.h else b.h + math.pi,
         sign = nil, asked = 0, tries = 0, plate_for = "", parts = {}, find_until = 0,
-        spotted = false, spot_since = 0,
+        spotted = false, spot_since = 0, late = nil, late_until = 0,
     }
     shown[o.key] = s
     return s
@@ -626,6 +688,13 @@ local function shown_step(s: Shown)
             return
         end
         if s.asked == 0 then
+            if s.spot_since == 0 and not s.spotted then
+                -- first the parts of an old sign go (once, before the spot is measured)
+                local gone = clear_ours(s.sx, s.sy, s.sz + 0.5, 1.5)
+                if gone > 0 then
+                    log(string.format("bay %s: %d parts of an old sign taken away", s.key, gone))
+                end
+            end
             if not s.spotted and not spot_sign(s) then
                 return
             end
@@ -642,7 +711,7 @@ local function shown_step(s: Shown)
             if not claimed[e] then
                 claimed[e] = true
                 s.sign = e
-                put(e, s.sx, s.sy, s.sz, s.sh, true) -- the game lifts new objects onto the floor: put it back down
+                put(e, s.sx, s.sy, s.sz, s.sh, true, true) -- the game lifts new objects onto the floor: put it back down
                 break
             end
         end
@@ -654,6 +723,14 @@ local function shown_step(s: Shown)
     if not valid(s.sign) then
         s.sign, s.asked = nil, 0
         drop_parts(s)
+        return
+    end
+    if s.late then
+        -- parts of the last plate still to come: take them away as they come, then the new plate
+        clear_ours(s.sx, s.sy, s.sz + 0.5, 1.5)
+        if clock >= s.late_until then
+            s.late = nil
+        end
         return
     end
     local want = plate_wanted(o)
@@ -680,7 +757,7 @@ local function shown_step(s: Shown)
                 if best then
                     claimed[best] = true
                     p.ent = best
-                    put(best, p.x, p.y, p.z, p.h, true)
+                    put(best, p.x, p.y, p.z, p.h, true, false)
                 else
                     missing += 1
                 end
@@ -855,7 +932,9 @@ local garage_since = 0.0
 -- script asked) is not ours: vise-plate 0.2.1 names the car it read, older ones do not.
 local copy_req: any = nil -- { h = handle, veh = handle hex, k = bay key or nil, model = string, at = clock }
 local bay_read: { [string]: string } = {} -- bay key -> the car (handle hex) whose plate it has
-local retry_at: { [string]: number } = {} -- bay key -> not before then: a car the game just put out has no plate yet
+-- bay key -> not before then: a car the game just put out has no plate yet; "#" .. car (handle hex) -> how often
+-- its plate could not be read
+local retry_at: { [string]: number } = {}
 local booked: { [string]: string } = {} -- bay key -> the car id the game's garage books had at the last look ("" = empty)
 local remember_car: (string, Core.Car) -> () = function(_, _) end -- set with the books below
 
@@ -879,11 +958,18 @@ do
                     bg = keys[2]
                 end
             else
-                log("the car's plate was not read: " .. tostring(p.why) .. " (again in 3 s)")
-                if r.k then
-                    retry_at[r.k] = clock + 3
+                -- A car the game just put out has no plate yet; some (bikes) have none at all, or it was taken off:
+                -- after 4 tries the car is the bay's car without a plate.
+                local n = (retry_at["#" .. r.veh] or 0) + 1
+                retry_at["#" .. r.veh] = n
+                if p.why ~= "car_plate" or n < 4 then
+                    log("the car's plate was not read: " .. tostring(p.why) .. " (again in 3 s)")
+                    if r.k then
+                        retry_at[r.k] = clock + 3
+                    end
+                    return
                 end
-                return
+                log("the car has no plate")
             end
             local _, key = Core.plate(bg)
             key = key or Core.DEFAULT_PLATE
@@ -943,7 +1029,12 @@ for i = 0, 19 do
 end
 local ZERO_GUID = buffer.create(16)
 
-local known_cars: { [string]: Core.Car } = {} -- car id -> its plate
+-- story save's seed .. "/" .. car id -> its plate. The game gives cars of another story save the same ids, so a
+-- car is known per save: else a car of one save showed up with the model and plate of another.
+local known_cars: { [string]: Core.Car } = {}
+local function kc(id: string): string
+    return tostring(math.floor(sv.seed)) .. "/" .. id
+end
 do
     local ok, t = pcall(vise.storage.get, "cars")
     if ok and type(t) == "table" then
@@ -955,11 +1046,11 @@ do
     end
 end
 remember_car = function(id: string, c: Core.Car)
-    local k = known_cars[id]
+    local k = known_cars[kc(id)]
     if k and k.model == c.model and k.plate == c.plate and k.bg == c.bg then
         return
     end
-    known_cars[id] = { model = c.model, plate = c.plate, bg = c.bg }
+    known_cars[kc(id)] = { model = c.model, plate = c.plate, bg = c.bg }
     pcall(vise.storage.set, "cars", known_cars)
 end
 
@@ -1044,8 +1135,8 @@ books_step = function(ped: string)
                         o.car = nil
                         dirty = true
                     end
-                elseif known_cars[id] then
-                    local k = known_cars[id]
+                elseif known_cars[kc(id)] then
+                    local k = known_cars[kc(id)]
                     local c = o.car
                     if c == nil or c.model ~= k.model or c.plate ~= k.plate or c.bg ~= k.bg then
                         log(string.format("bay %s: its car is '%s'", o.key, k.plate))

@@ -78,7 +78,7 @@
 - **Bays for sale stay free.** In car parks near you, the game parks none of its own cars in bays that are for sale or yours, so you can drive in and look.
 - **Your bays become real garage spots of the game.** With the plugin `vise-parq-garage`, every car park you own bays in becomes a garage of the game: it counts when you register a car, the game keeps your cars there in its own save, offers them in its car delivery app and puts them out when you come back to the car park. Parq itself never spawns or saves a car.
 - **A reserved sign with your plate.** Each bay of yours gets a "Permit Parking Only" sign at its head, placed clear of the wheel stop and kerb, with the **number plate of the car you parked there** (read with the plugin `vise-plate`, in the plate's own design). You can turn the plate off per bay.
-- **My spots.** Your empire at a glance (what your bays are worth, how many, in how many car parks), each bay with its car and plate, a **route on the GPS** to it, and **selling** (you get 80 % back).
+- **My spots.** Your empire at a glance (what your bays are worth, how many, in how many car parks), each bay with its car and plate, a **route on the GPS** to it (the game's own blue waypoint, so taxis go there too), and **selling** (you get 80 % back).
 - **Markers and map icons.** The game's own marker floats over bays near you (grey: for sale, teal: yours), and your car parks show on the map with their own icon.
 - **Pays with game money.** Buying and selling go through your **BuckMe** account, the way the game books money, with the game's own money notice.
 - **Saved with your story.** Your bays live in the story save, so every save keeps its own bays.
@@ -137,9 +137,9 @@ The game must be closed: while it runs, the files are locked.
 5. Start the game through VISE. `vise.log` (next to the runner) should show:
 
    ```
-   vise-parq-garage: loaded 0.3.0 on game build 1.0.2.1
+   vise-parq-garage: loaded 0.3.1 on game build 1.0.2.1
    vise-plate: loaded 0.2.1, title 1.0.2.1 found
-   vise_parq: 0.3.4 loaded: 80 car parks
+   vise_parq: 0.3.5 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 
@@ -181,6 +181,7 @@ Settings sit at the top of `bin\scripts\vise_parq.luau` (`SETTINGS`). You don't 
 
 - **Dark streak on the sign.** At some sun angles the reserved sign and its pole show a dark vertical streak or a dark side. It is a model problem (the sign model is built mirrored); a fix is in work.
 - **Garages only on `1.0.2.1`.** The garage plugin works on the game's memory layout of build 1.0.2.1 and stays off on any other build. Bays can then still be bought, but the game does not keep cars in them.
+- **Controller in the app.** The app reads the pad through XInput, as VISE does: Xbox pads (and pads that show up as one) work. A PlayStation pad without an XInput layer may do nothing in the app; keyboard and mouse always work. Which pad do you use? Tell us in an issue.
 - Found something else? Please open an [issue](https://github.com/bagelshootingvertigo/vise-parq/issues) with your `vise.log`.
 
 ---

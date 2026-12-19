@@ -19,7 +19,7 @@ local W: any = {
     phone_open = false, launches = 0, pad = {}, held = {}, keys = {}, frame = {} :: { string },
     objectives = {} :: { string }, listeners = {} :: { [string]: { any } }, sent = {} :: { any }, answers = {} :: { any },
     payload = "S2;77", gen = 1, garage_msgs = {} :: { any }, sets_done = 0, cash = 400000, last_vehicle = nil :: string?, in_vehicle = nil :: string?,
-    lang = 0, routes = 0, gens_off = 0, gens_on = 0, deleted = 0, logs = {} :: { string },
+    lang = 0, routes = 0, wp = nil :: { number }?, gens_off = 0, gens_on = 0, deleted = 0, logs = {} :: { string },
 }
 W.ents[PLAYER] = { kind = "ped", x = 0, y = 0, z = 0, model = "0x00000000000000AA" }
 W.ents[PHONE] = { kind = "phone", x = 0, y = 0, z = 0, model = PHONE_MODEL }
@@ -181,7 +181,11 @@ local function native(name: string, sig: string, ...: any): ...any
         if a[7] then W.gens_on += 1 else W.gens_off += 1 end
         return
     end
-    if name == "VISE::_START_GPS_ROUTE" then W.routes += 1 return 1 end
+    if name == "HUD::_SET_NEW_WAYPOINT_AT_COORD" then W.routes += 1 W.wp = { a[1], a[2] } return end
+    if name == "MAP::IS_WAYPOINT_ACTIVE" then return W.wp ~= nil end
+    if name == "MAP::_GET_WAYPOINT_COORDS" then if W.wp then return W.wp[1], W.wp[2], 0 end return 0, 0, 0 end
+    if name == "MAP::SET_WAYPOINT_OFF" then W.wp = nil return end
+    if name == "MAP::_PLAYER_ADD_ROUTE_TO_COORD" then return false end
     if name == "GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD" then
         buffer.writef32(a[4], 0, 0.5) buffer.writef32(a[5], 0, 0.5) return true
     end

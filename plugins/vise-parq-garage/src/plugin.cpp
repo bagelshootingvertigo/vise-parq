@@ -33,7 +33,7 @@
 namespace {
 
 constexpr const char* kName = "vise-parq-garage";
-constexpr const char* kVersion = "0.3.0";
+constexpr const char* kVersion = "0.3.1";
 
 // ------------------------------------------------------------------ the game build and where things are
 
@@ -404,13 +404,20 @@ bool add(int i)
         return true;
     }
     static bool told[4];
-    if (w.present || !w.sorted || w.like < 0 || n[0] != t.expect) {
+    // How many rows the game has differs between players (the add-ons it is given, the runner): what must hold is the
+    // table itself, sorted by key with the garage we copy in it, and room for ours in the 16-bit count.
+    const bool sane = n[0] >= t.expect / 2 && n[0] + kGarages < 0xFFFF;
+    if (w.present || !w.sorted || w.like < 0 || !sane) {
         if (n[0] > (t.inPlace ? 0 : 100) && !told[i]) {  // loaded, but not the table we know
             told[i] = true;
             say("the %s table is not as expected (%d rows, %d of ours, sorted %d, garage %d)", t.name, n[0], w.present,
                 w.sorted, w.like);
         }
         return false;
+    }
+    if (n[0] != t.expect && !told[i]) {
+        told[i] = true;
+        say("the %s table has %d rows (%d in the game this was made on): garages go in all the same", t.name, n[0], t.expect);
     }
     uint8_t* a = memory(bytes + kGarages * size_t(t.stride));
     if (!a)

@@ -7,7 +7,7 @@
 local Core = require("vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.3.4"
+local VERSION = "0.3.5"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -42,8 +42,6 @@ local SETTINGS = {
     near = 300, -- metres: car parks this near have their bays held (no cars of the game in them)
     sign_near = 110, -- metres: signs of your bays stand this near
     max_signs = 16, -- at most this many signs at once (nearest first)
-    route_slot = 3,
-    route_color = 0x0490DEB3,
     route_done = 12,
 }
 
@@ -1327,20 +1325,37 @@ end
 -- ------------------------------------------------------------------ route
 
 local route_to: string? = nil
+-- The route is the game's own waypoint (the blue pin you set on the map), not a route of a script (the pink one):
+-- the game's taxis and everything else that follows your waypoint then go where you are going.
+local function waypoint_at(b: Core.Bay): boolean
+    local _, on = call("MAP::IS_WAYPOINT_ACTIVE", "->b")
+    if on ~= true then
+        return false
+    end
+    local ok, x, y = call("MAP::_GET_WAYPOINT_COORDS", "->v3")
+    return ok and type(x) == "number" and Core.dist2d(x, y :: number, b.x, b.y) < 2
+end
 local function route(b: Core.Bay): boolean
-    local ok, r = call("VISE::_START_GPS_ROUTE", "i32,u32,u32,v3,h->i32", SETTINGS.route_slot, SETTINGS.route_color, 0,
-        b.x, b.y, b.z, ZERO16)
-    if ok and r == 1 then
+    -- As the map does it (tried in the game): the old waypoint and its route out of slot 0, the new waypoint, then
+    -- the player's route to it, so the GPS draws the line in the waypoint's own colour.
+    call("PATH::_STOP_ROUTE_IN_GPS_SLOT", "i32->", 0)
+    call("MAP::SET_WAYPOINT_OFF", "->")
+    call("HUD::_SET_NEW_WAYPOINT_AT_COORD", "f32,f32->", b.x, b.y)
+    call("MAP::_PLAYER_ADD_ROUTE_TO_COORD", "f32,f32,f32->b", b.x, b.y, b.z)
+    if waypoint_at(b) then
         route_to = b.key
         return true
     end
-    log("no route (" .. tostring(r) .. ")")
+    log("no route: the game set no waypoint")
     return false
 end
 local function route_stop()
     if route_to then
+        local b = Core.bay(route_to)
         route_to = nil
-        call("PATH::_STOP_ROUTE_IN_GPS_SLOT", "i32->", SETTINGS.route_slot)
+        if b and waypoint_at(b) then -- only ours: a waypoint you set since stays
+            call("MAP::SET_WAYPOINT_OFF", "->")
+        end
     end
 end
 local function route_step(ped: string)

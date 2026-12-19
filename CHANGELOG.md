@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5-alpha
+
+- **Garages for everyone** ([#1](https://github.com/bagelshootingvertigo/vise-parq/issues/1)): `vise-parq-garage` 0.3.1 no longer needs the game's item tables to have exactly the size of the game it was made on. That size differs between players (the add-ons the game is given), and on any other size the plugin turned itself off, so bays did not count as garage spots and the car limit stayed the same. It now checks the table itself (sorted, the garage it copies in it, room for its rows) and says in the log when the size differs.
+- **Route as the game's waypoint:** the route from the app is now the game's own blue waypoint with the normal GPS line, set the way the map sets it. Before it was a pink mission route, which taxis like RydeMe mixed up with your waypoint. Selling or arriving takes the waypoint away only if it is still the one Parq set.
+
+Known issues: as in 0.3.4, plus the controller note in the README (pads without XInput).
+
 ## 0.3.4-alpha (first public alpha)
 
 The first public test version of Parq.

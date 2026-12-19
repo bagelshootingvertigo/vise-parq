@@ -1848,6 +1848,22 @@ local function close_app()
 end
 
 local function open_app()
+    -- Which controller VISE reads (for bug reports): said when it is not what was said before.
+    local i: any = vise.input
+    local function ask(name: string): string
+        local f = i[name]
+        if type(f) ~= "function" then
+            return "?"
+        end
+        local ok, v = pcall(f)
+        return if ok then tostring(v) else "?"
+    end
+    local pad = "controller: " .. (if ask("pad_connected") == "true" then "connected" else "none") .. ", type "
+        .. ask("pad_type") .. ", read through " .. ask("pad_backend") .. ", name " .. ask("pad_name")
+    if said.pad ~= pad then
+        said.pad = pad :: any
+        log(pad)
+    end
     open_where_you_are()
     app_open = true
     app.opened_at = clock

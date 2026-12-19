@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6-alpha
+
+- **Controller in the log:** when you open the app, `vise.log` says which controller VISE reads, its type and whether through SDL3 or XInput (`vise_parq: controller: connected, type dualsense, read through sdl3, …`). The line comes again only when that changes. If the app does not react to your pad, please send this line with your issue.
+
 ## 0.3.5-alpha
 
 - **Garages for everyone** ([#1](https://github.com/bagelshootingvertigo/vise-parq/issues/1)): `vise-parq-garage` 0.3.1 no longer needs the game's item tables to have exactly the size of the game it was made on. That size differs between players (the add-ons the game is given), and on any other size the plugin turned itself off, so bays did not count as garage spots and the car limit stayed the same. It now checks the table itself (sorted, the garage it copies in it, room for its rows) and says in the log when the size differs.

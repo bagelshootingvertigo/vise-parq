@@ -1,0 +1,219 @@
+<div align="center">
+
+<p>
+  <img src="assets/banner.png" alt="Parq: buy your own parking bays in the title" width="860" />
+</p>
+
+# Parq
+
+**Buy your own parking bays in the multi-storey car parks of the title (PC `1.0.2.1`), right from your phone.**
+*Pay once, park forever. Your bays become real garage spots of the game, with a reserved sign and your car's own plate on it.*
+
+<p>
+  <a href="https://github.com/bagelshootingvertigo/vise-parq/releases/latest"><img src="assets/badges/github-releases.svg" alt="Download on GitHub Releases" height="52" /></a>
+  <a href="https://github.com/letilav0/VISE"><img src="assets/badges/requires-vise.svg" alt="Requires VISE 0.8.0" height="52" /></a>
+  <img src="assets/badges/game-version.svg" alt="The title, PC 1.0.2.1" height="52" />
+</p>
+
+<p>
+  <img src="assets/badges/alpha.svg" alt="Status: alpha test" height="52" />
+  <a href="LICENSE"><img src="assets/badges/license-gpl3.svg" alt="Licensed under GPL-3.0" height="52" /></a>
+</p>
+
+<p>
+  <a href="https://github.com/bagelshootingvertigo/vise-parq/releases/latest"><img src="https://img.shields.io/github/v/release/bagelshootingvertigo/vise-parq?include_prereleases&style=flat&label=Latest%20Release&labelColor=14161b&color=f8c22d&logo=github&logoColor=white" alt="Latest release" /></a>
+  <a href="https://github.com/bagelshootingvertigo/vise-parq/releases"><img src="https://img.shields.io/github/downloads/bagelshootingvertigo/vise-parq/total?style=flat&label=Downloads&labelColor=14161b&color=2ee6c5&logo=github&logoColor=white" alt="Downloads" /></a>
+  <img src="https://img.shields.io/badge/Car%20Parks-80-f8c22d?style=flat&labelColor=14161b" alt="80 car parks" />
+  <img src="https://img.shields.io/badge/Languages-12-9b8cff?style=flat&labelColor=14161b" alt="12 languages" />
+  <img src="https://img.shields.io/badge/Saves-Back%20them%20up!-ff5c5c?style=flat&labelColor=14161b" alt="Back up your saves" />
+  <a href="https://github.com/bagelshootingvertigo/vise-parq/pulls"><img src="https://img.shields.io/badge/PRs-welcome-2ee6c5?style=flat&labelColor=14161b&logo=git&logoColor=white" alt="PRs welcome" /></a>
+</p>
+
+<p>
+  <a href="#preview">Preview</a> •
+  <a href="#features">Features</a> •
+  <a href="#before-you-install-back-up-your-saves">Back up your saves</a> •
+  <a href="#requirements">Requirements</a> •
+  <a href="#install">Install</a> •
+  <a href="#how-to-use">How to use</a> •
+  <a href="#settings">Settings</a> •
+  <a href="#known-issues-alpha">Known issues</a> •
+  <a href="#contributing">Contributing</a>
+</p>
+
+</div>
+
+---
+
+> [!WARNING]
+> **This is an alpha test.** Parq changes how the game handles garages: it adds **16 garages of its own** to the game's
+> property tables, each with **20 car slots**, and the game writes them into your **story save**. Parq also keeps your
+> bays in the save. **Back up your saves before you install it**, and keep that backup.
+> See [Before you install: back up your saves](#before-you-install-back-up-your-saves).
+
+## Preview
+
+<div align="center">
+  <p>
+    <img src="assets/screenshots/app-pages.png" alt="The Parq app: a car park's bays on its map, your bay with your car's plate, your empire, car parks for sale" width="860" />
+  </p>
+  <p>
+    <img src="assets/screenshots/app-splash.png" alt="Parq's start screen and a freshly bought bay" width="560" />
+    &nbsp;
+    <img src="assets/screenshots/sign-in-world.png" alt="The reserved sign at your bay, with your car's own plate" width="270" />
+  </p>
+  <sub>The app follows the game's language (here: German). Left to right: a car park's floor plan, your bay, your empire, the car parks for sale; the start screen, a bay just bought, and the sign at your bay.</sub>
+</div>
+
+---
+
+## Features
+
+- **A phone app in the game's own look.** Parq gets its own icon on the phone and is drawn into the phone's display like the game's own apps: cards, tabs, a start screen with an animated barrier, and its own sounds for every action (choose, move, switch tab, go back, buy, sell).
+- **80 multi-storey car parks across Leonida.** Every multi-storey car park from the game's own car park list, with all its floors and rows of bays. Prices follow the area (5 price tiers, from about **$22,000** to **$125,000** per bay), the floor (the ground floor costs a bit more, the open top floor less) and how many neighbouring bays you could still buy.
+- **Buy from anywhere, or go and look first.** The **Buy** tab lists the car parks by distance, with the number of free bays and the lowest price. Each car park has a **floor plan** per level that shows which bays are for sale, yours, or taken, and where you are.
+- **Bays for sale stay free.** In car parks near you, the game parks none of its own cars in bays that are for sale or yours, so you can drive in and look.
+- **Your bays become real garage spots of the game.** With the plugin `vise-parq-garage`, every car park you own bays in becomes a garage of the game: it counts when you register a car, the game keeps your cars there in its own save, offers them in its car delivery app and puts them out when you come back to the car park. Parq itself never spawns or saves a car.
+- **A reserved sign with your plate.** Each bay of yours gets a "Permit Parking Only" sign at its head, placed clear of the wheel stop and kerb, with the **number plate of the car you parked there** (read with the plugin `vise-plate`, in the plate's own design). You can turn the plate off per bay.
+- **My bays.** Your empire at a glance (what your bays are worth, how many, in how many car parks), each bay with its car and plate, a **route on the GPS** to it, and **selling** (you get 80 % back).
+- **Markers and map icons.** The game's own marker floats over bays near you (grey: for sale, teal: yours), and your car parks show on the map with their own icon.
+- **Pays with game money.** Buying and selling go through your **BuckMe** account, the way the game books money, with the game's own money notice.
+- **Saved with your story.** Your bays live in the story save, so every save keeps its own bays.
+- **12 languages.** English, German, French, Spanish, Italian, Portuguese, Polish, Russian, Japanese, Korean, Chinese (simplified and traditional). Parq follows the game's language.
+
+---
+
+## Before you install: back up your saves
+
+> [!CAUTION]
+> Parq is an **alpha**. It changes game behaviour that ends up in your story save:
+>
+> - **More garages than the game has.** `vise-parq-garage` adds 16 garages to the game's tables of items, prices, awards and places, and gives them **20 car slots each** (the game's own two-car garages have 2). The game saves your cars in them like in any garage.
+> - **Parq's own data in the save.** Your bays, their cars and plates are stored inside the story save (as `vise_spothog`).
+>
+> If you later remove Parq, or a bug hits, a save made with Parq may show garages or cars that the game alone does not know.
+
+**So, before the first start with Parq:**
+
+1. Close the game.
+2. Copy your **whole save folder** somewhere safe. Where it is depends on your runner, see its README.
+3. Also copy `bin\scripts\.data\` from your VISE folder, if you have it.
+4. Keep this backup. If anything goes wrong, close the game and copy it back.
+
+---
+
+## Requirements
+
+- **The title for PC, build `1.0.2.1`.** On any other build the garage plugin turns itself off, and so does `vise-plate`.
+- **[VISE](https://github.com/letilav0/VISE) 0.8.0** (`VISE-Runner-Bundle-0.8.0-windows-x64.zip`), with:
+  - its Luau runtime `plugins\vise-luau.asi`
+  - its streaming layer `plugins\vise-vfs.asi` (for the sign and plate models in `mods\stream\`)
+  - its UI kit in `scripts\lib\` (`ui_kit_draw.luau` and the files it loads)
+- The two plugins from the release zip: **`vise-parq-garage.asi`** (garages) and **`vise-plate.asi`** (plates on the sign).
+
+Parq needs no other mod.
+
+## Install
+
+The game must be closed: while it runs, the files are locked.
+
+1. **Back up your saves** (see [above](#before-you-install-back-up-your-saves)).
+2. Install VISE 0.8.0 as its own instructions say. You now have a `bin\` folder with the runner `.exe`, `scripts\` and `plugins\`.
+3. Download **`vise-parq-<version>.zip`** from the [Releases](https://github.com/bagelshootingvertigo/vise-parq/releases) page.
+4. Copy the contents of its `bin\` folder into your VISE `bin\` folder:
+
+   ```
+   bin\scripts\vise_parq.luau
+   bin\scripts\lib\vise_parq_core.luau, vise_parq_parks.luau, vise_parq_plates.luau, vise_parq_words.luau
+   bin\scripts\lib\vise_parq_*.png, vise_parq_*.wav
+   bin\plugins\vise-parq-garage.asi
+   bin\plugins\vise-plate.asi
+   bin\mods\stream\addon\   (the sign and plate models)
+   ```
+
+5. Start the game through VISE. `vise.log` (next to the runner) should show:
+
+   ```
+   vise-parq-garage: loaded 0.3.0 on game build 1.0.2.1
+   vise-plate: loaded 0.2.1, title 1.0.2.1 found
+   vise_parq: 0.3.4 loaded: 80 car parks
+   vise_parq: phone icon added
+   ```
+
+### Update
+
+Close the game, copy the new `bin\` folder over yours and replace every file. Your bays stay in your saves.
+
+### Uninstall
+
+Close the game and delete the files listed above. Saves made with Parq may still hold its garages and cars: if the game acts up, go back to the backup from before Parq.
+
+---
+
+## How to use
+
+1. **Open Parq** from its icon on your phone.
+2. **Buy:** pick a car park (nearest first), switch levels on its floor plan, choose a free bay and buy it. Parq tells you when a bay is wide enough for both doors.
+3. **Park:** drive into your bay. The sign shows your car's plate, and the car park becomes one of your garages, so the game keeps the car there.
+4. **My bays:** see all your bays, set a **route** to one, turn the **plate on the sign** on or off, or **sell** it.
+
+Use the phone's own buttons to move, choose and go back. Left and right switch between **My bays** and **Buy**.
+
+## Settings
+
+Settings sit at the top of `bin\scripts\vise_parq.luau` (`SETTINGS`). You don't need to touch them:
+
+| Setting | Default | What it does |
+| :--- | :--- | :--- |
+| `language` | `"auto"` | `"auto"` follows the game; or one of `en de fr es it pt pl ru ja ko zh zt` |
+| `plate_default` | `true` | a new bay shows its car's plate on the sign |
+| `markers` | `true` | the game's marker over bays near you (grey: for sale, teal: yours) |
+| `near` | `300` | metres: car parks this near keep their bays free of the game's cars |
+| `sign_near` | `110` | metres: signs of your bays stand this near |
+| `max_signs` | `16` | at most this many signs at once, nearest first |
+
+---
+
+## Known issues (alpha)
+
+- **Dark streak on the sign.** At some sun angles the reserved sign and its pole show a dark vertical streak or a dark side. It is a model problem (the sign model is built mirrored); a fix is in work.
+- **Garages only on `1.0.2.1`.** The garage plugin works on the game's memory layout of build 1.0.2.1 and stays off on any other build. Bays can then still be bought, but the game does not keep cars in them.
+- Found something else? Please open an [issue](https://github.com/bagelshootingvertigo/vise-parq/issues) with your `vise.log`.
+
+---
+
+## Contributing
+
+**PRs are very welcome!** Bug fixes, new languages, better models, nicer UI: open an issue or a pull request.
+
+```
+scripts\vise_parq.luau            the app (phone UI, buying, signs, markers, saves)
+scripts\lib\vise_parq_core.luau   rules without the game: prices, bays, sign spots, words
+scripts\lib\vise_parq_parks.luau  the 80 car parks (generated from the game's car park list)
+scripts\lib\vise_parq_plates.luau the game's plate designs
+scripts\lib\vise_parq_words.luau  all texts in 12 languages
+plugins\vise-parq-garage\         C++ plugin: Parq's bays as garages of the game
+plugins\vise-plate\               C++ plugin: reads a car's number plate
+tests\                            Luau tests for the core and the app's flow
+tools\                            how the art and sounds were made
+```
+
+- **Plugins:** `plugins\<name>\build.cmd` builds `build\<name>.asi` with Visual Studio 2022 (C++ desktop tools) against the VISE SDK in `third_party\vise-sdk`.
+- **Tests:** copy VISE's `ui_kit_*.luau` from its `scripts\lib\` into `scripts\vise-lib\`, then run from `scripts\` with a Luau runner that has `__load_script`:
+  ```
+  luau_runner ..\tests\core_test.luau lib
+  luau_runner ..\tests\flow_test.luau .
+  ```
+
+---
+
+## License and credits
+
+Parq is free software under the **[GNU General Public License v3.0](LICENSE)**: our scripts, plugins, sounds, pictures and tools.
+
+**Not covered by the GPL: content from the game.** The sign and plate models (`mods\stream\addon\`) and the plate pictures (`vise_parq_plates.png`) are built from the title's own files and belong to their owner. They are therefore **not in this repository**, only in the release zip, and need your own copy of the game.
+
+- [VISE](https://github.com/letilav0/VISE) by letilav0 (MIT): the script extender Parq runs on; its SDK is in `third_party\vise-sdk`.
+- The idea of turning bays into real garages of the game comes from vicegarage; `vise-parq-garage` is written from scratch.
+
+Parq is a fan project, not made or endorsed by the title's developer or publisher.

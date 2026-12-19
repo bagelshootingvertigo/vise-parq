@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="172" height="52" viewBox="0 0 172 52">
+  <rect x="1" y="1" width="170" height="50" rx="12" fill="#14161b" stroke="#9b8cff" stroke-width="2"/>
+  <g transform="translate(16 14)" fill="#9b8cff"><path d="M12 1l9 4v6c0 6-4 10.5-9 12C7 21.5 3 17 3 11V5z" fill="none" stroke="#9b8cff" stroke-width="2.4" stroke-linejoin="round"/><path d="M8 12l3 3 5-6" fill="none" stroke="#9b8cff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="52" y="21" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#9aa0aa" letter-spacing="0.6">LICENSED UNDER</text>
+  <text x="52" y="39" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">GPL-3.0</text>
+</svg>

@@ -1,0 +1,569 @@
+-- Runs scripts/vise_parq.luau against a fake VISE and a fake world: the phone icon, opening the app in a
+-- bay for sale, buying it, the car parked there and its plate on the sign, the pages, selling, the save.
+local VERBOSE = false
+local DUMP = (_G :: any).DUMP_PIECES == true
+local passed, failed = 0, 0
+local function check(c: any, what: string)
+    if c then passed += 1 else failed += 1 print("  FAIL: " .. what) end
+end
+
+local NO = string.rep("\0", 16)
+local PLAYER = "PLAYER-PED-00001"
+local PHONE = "PHONE-0000000001"
+local PHONE_MODEL = 0x5150AB01
+local CAR = "VEH-CAR-00000001"
+local CAR_MODEL = "0x00000000B1A5F00D"
+
+local W: any = {
+    ents = {} :: { [string]: any }, next = 1, sets = {} :: { [number]: { string } }, next_set = 1,
+    phone_open = false, launches = 0, pad = {}, held = {}, keys = {}, frame = {} :: { string },
+    objectives = {} :: { string }, listeners = {} :: { [string]: { any } }, sent = {} :: { any }, answers = {} :: { any },
+    payload = "S2;77", gen = 1, garage_msgs = {} :: { any }, sets_done = 0, cash = 400000, last_vehicle = nil :: string?, in_vehicle = nil :: string?,
+    lang = 0, routes = 0, gens_off = 0, gens_on = 0, deleted = 0, logs = {} :: { string },
+}
+W.ents[PLAYER] = { kind = "ped", x = 0, y = 0, z = 0, model = "0x00000000000000AA" }
+W.ents[PHONE] = { kind = "phone", x = 0, y = 0, z = 0, model = PHONE_MODEL }
+
+local function hex_model(m: string): string
+    return m
+end
+
+local function new_obj(kind: string, model: string, x: number, y: number, z: number): string
+    local h = string.format("OBJ-%012d", W.next)
+    W.next += 1
+    W.ents[h] = { kind = kind, model = model, x = x, y = y, z = z, h = 0 }
+    return h
+end
+
+local function joaat(t: string): number
+    local h = 0
+    for i = 1, #t do
+        h = (h + string.byte(t, i)) % 4294967296
+        h = (h + bit32.lshift(h, 10)) % 4294967296
+        h = bit32.bxor(h, bit32.rshift(h, 6))
+    end
+    h = (h + bit32.lshift(h, 3)) % 4294967296
+    h = bit32.bxor(h, bit32.rshift(h, 11))
+    return (h + bit32.lshift(h, 15)) % 4294967296
+end
+local SLOTS = {}
+for i = 0, 19 do SLOTS[i] = joaat("slotid_vehicle_" .. i) end
+
+local function native(name: string, sig: string, ...: any): ...any
+    local a = { ... }
+    if name == "PLAYER::PLAYER_PED_ID" then return PLAYER end
+    -- the floor: flat at the probe's height - 1.5 (the bay's floor), W.floor(x, y, z) = height or nil to change it
+    if name == "SHAPETEST::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE" then
+        W.probe = { a[1], a[2], a[3] - 1.5 }
+        return 77
+    end
+    if name == "SHAPETEST::GET_SHAPE_TEST_RESULT" then
+        local p = W.probe
+        local z = if W.floor then W.floor(p[1], p[2], p[3]) else p[3]
+        if z == nil then
+            return 2
+        end
+        buffer.writei32(a[2], 0, 1)
+        buffer.writef32(a[3], 8, z)
+        return 2
+    end
+    -- the game's garage books: W.books[garage][slot] = a car id (a number), nil = empty; no W.books = unreadable
+    if name == "ENTITY::FREEZE_ENTITY_POSITION" and W.ents[a[1]] and W.ents[a[1]].kind == "veh" then
+        W.ents[a[1]].frozen = a[2]
+    end
+    if name == "INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED" then return -1073741821 end
+    if name == "INVENTORY::INVENTORY_GET_GUID_FROM_ITEMID" then
+        local g = a[3] - 0x5D0F1000
+        if W.books and g >= 0 and g < 16 and W.books[g] then
+            buffer.writeu32(a[5], 12, g * 4)
+            buffer.writeu8(a[5], 3, 0x80)
+            return true
+        end
+        return false
+    end
+    if name == "INVENTORY::_INVENTORY_GET_ITEM_QUANTITY_WITH_GUID" then return 1 end
+    if name == "INVENTORY::INVENTORY_GET_CHILDREN_IN_SLOT_COUNT" or name == "INVENTORY::_INVENTORY_GET_CHILDREN_IN_SLOT_ITEM" then
+        local hb = a[2]
+        local g = (buffer.readu32(hb, 12) - 2) // 4
+        local slot = -1
+        for i = 0, 19 do if SLOTS[i] == a[3] then slot = i end end
+        local id = W.books and W.books[g] and W.books[g][slot]
+        if name == "INVENTORY::INVENTORY_GET_CHILDREN_IN_SLOT_COUNT" then return if id then 1 else 0 end
+        if not id then return false end
+        buffer.writeu32(a[5], 0, id)
+        buffer.copy(a[5], 0x14, hb, 0, 16)
+        return true
+    end
+    if name == "VISE::_ADD_CASH" then
+        local d = a[2]
+        if W.cash + d < 0 then d = -W.cash end
+        W.cash += d
+        return W.cash
+    end
+    if name == "ENTITY::GET_ENTITY_COORDS" then
+        local e = W.ents[a[1]]
+        if e then return e.x, e.y, e.z end
+        return 0, 0, 0
+    end
+    if name == "LOCALIZATION::GET_CURRENT_LANGUAGE" then return W.lang end
+    if name == "PATH::GET_STREET_NAME_AT_COORD" then buffer.writeu32(a[4], 0, 0xABCD1234) return end
+    if name == "VISE::_GET_TEXT_LABEL" then
+        local t = if a[1] == 0xABCD1234 then "Ocean Drive" elseif a[1] == 0x11112222 then "Banshee" else ""
+        if t == "" then return 0 end
+        buffer.writestring(a[2], 0, t)
+        return #t
+    end
+    if name == "VEHICLE::GET_DISPLAY_NAME_FROM_VEHICLE_MODEL" then return 0x11112222 end
+    if name == "MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED" then return PHONE_MODEL end
+    if name == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_RIGHT_HAND" then return if W.phone_open then PHONE else NO end
+    if name == "ENTITY::_GET_ENTITY_ATTACHED_TO_PED_LEFT_HAND" then return NO end
+    if name == "ENTITY::GET_ENTITY_MODEL" then
+        local e = W.ents[a[1]]
+        if e == nil then return 0 end
+        if sig == "h->u32" then return if type(e.model) == "number" then e.model else 0 end
+        return e.model
+    end
+    if name == "GRAPHICS::_ALLOCATE_RENDER_TARGET" then return 9 end
+    if name == "HUD::_GET_ENTITY_RENDER_TARGET_ID" then return 3 end
+    if name == "HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID" then return 1 end
+    if name == "GRAPHICS::GET_ACTUAL_SCREEN_RESOLUTION" then buffer.writei32(a[1], 0, 1920) buffer.writei32(a[2], 0, 1080) return end
+    if name == "VISE::_SHOW_OBJECTIVE" then table.insert(W.objectives, buffer.readstring(a[1], 0, buffer.len(a[1]) - 1)) return 1 end
+    if name == "VISE::_CREATE_OBJECT" then
+        new_obj("obj", a[1], a[2], a[3], a[4])
+        return 1
+    end
+    if name == "ITEMSETS::CREATE_ITEMSET" then
+        local id = W.next_set
+        W.next_set += 1
+        W.sets[id] = {}
+        return id
+    end
+    if name == "ENTITY::_GET_ENTITIES_NEAR_POINT" then
+        local x, y, z, r, set, kind = a[1], a[2], a[3], a[4], a[5], a[6]
+        for h, e in W.ents do
+            local want = if kind == 2 then e.kind == "veh" else (kind == 4 and e.kind == "obj")
+            if want and (e.x - x) ^ 2 + (e.y - y) ^ 2 + (e.z - z) ^ 2 <= r * r then
+                table.insert(W.sets[set], h)
+            end
+        end
+        table.sort(W.sets[set])
+        return #W.sets[set]
+    end
+    if name == "ITEMSETS::GET_ITEMSET_SIZE" then return #(W.sets[a[1]] or {}) end
+    if name == "ITEMSETS::GET_INDEXED_ITEM_IN_ITEMSET" then return a[2] * 1000 + a[1] end
+    if name == "MISC::_GET_OBJECT_FROM_INDEXED_ITEM" or name == "MISC::_GET_VEHICLE_FROM_INDEXED_ITEM" then
+        local set, i = a[1] // 1000, a[1] % 1000
+        return (W.sets[set] or {})[i + 1] or NO
+    end
+    if name == "ITEMSETS::DESTROY_ITEMSET" then W.sets[a[1]] = nil return end
+    if name == "ENTITY::SET_ENTITY_COORDS" then
+        local e = W.ents[a[1]]
+        if e then e.x, e.y, e.z = a[2], a[3], a[4] end
+        return
+    end
+    if name == "ENTITY::SET_ENTITY_HEADING" then local e = W.ents[a[1]] if e then e.h = a[2] end return end
+    if name == "ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS" then
+        local e = W.ents[a[1]]
+        local c, s = math.cos(e.h), math.sin(e.h)
+        return e.x + a[2] * c - a[3] * s, e.y + a[2] * s + a[3] * c, e.z + a[4]
+    end
+    if name == "OBJECT::DELETE_OBJECT" or name == "VEHICLE::DELETE_VEHICLE" then
+        local h = buffer.readstring(a[1], 0, 16)
+        if W.ents[h] then W.ents[h] = nil W.deleted += 1 end
+        return
+    end
+    if name == "PLAYER::GET_PLAYERS_LAST_VEHICLE" then return W.last_vehicle or NO end
+    if name == "PED::GET_VEHICLE_PED_IS_IN" then return W.in_vehicle or NO end
+    if name == "ENTITY::GET_ENTITY_POPULATION_TYPE" then local e = W.ents[a[1]] return if e and e.pop then e.pop else 6 end
+    if name == "ENTITY::IS_ENTITY_A_MISSION_ENTITY" then local e = W.ents[a[1]] return e ~= nil and e.pop == 8 end
+    if name == "MAP::GET_BLIP_FROM_ENTITY" then return 0 end
+    if name == "VEHICLE::SET_ALL_VEHICLE_GENERATORS_ACTIVE_IN_AREA" then
+        if a[7] then W.gens_on += 1 else W.gens_off += 1 end
+        return
+    end
+    if name == "VISE::_START_GPS_ROUTE" then W.routes += 1 return 1 end
+    if name == "GRAPHICS::GET_SCREEN_COORD_FROM_WORLD_COORD" then
+        buffer.writef32(a[4], 0, 0.5) buffer.writef32(a[5], 0, 0.5) return true
+    end
+    return nil
+end
+
+local v: any = {}
+v.log = function(s: string)
+    table.insert(W.logs, s)
+    if VERBOSE then print("    log: " .. s) end
+end
+v.joaat = function(s: string) return 0 end
+v.test_text = function(s: string) table.insert(W.frame, s) end
+v.ticks, v.unloads = {}, {}
+v.on_tick = function(f) table.insert(v.ticks, f) end
+v.on_unload = function(f) table.insert(v.unloads, f) end
+v.native = {
+    available = function() return true end,
+    handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= NO and (W.ents[h] ~= nil or h == PLAYER) end,
+    call = native,
+}
+v.storage = { get = function() return nil end, set = function() return true end, remove = function() return true end }
+W.sounds = {} :: { string }
+v.audio = { play = function(path: string) table.insert(W.sounds, path) return true end }
+v.input = {
+    is_key_down = function() return false end,
+    pad_axis = function() return 0 end,
+    pad_just_pressed = function(b) return W.pad[b] == true end,
+    pad_is_down = function(b) return W.held[b] == true end,
+    just_pressed = function() return false end,
+}
+v.events = {
+    on = function(name, f) W.listeners[name] = W.listeners[name] or {} table.insert(W.listeners[name], f) return 1 end,
+    emit = function(name, payload) table.insert(W.sent, { name = name, payload = payload }) return 0 end,
+}
+v.gameui = {
+    available = function() return true end,
+    picture_load = function(path, name) return "0x00000000000000" .. string.format("%02X", #name) end,
+    game_atlas = function() return nil, "building" end,
+    save_get = function(name) return W.gen, W.payload, if W.payload == nil then "empty" else nil end,
+    save_set = function(name, gen, payload)
+        assert(#payload <= 4096, "a save is at most 4096 bytes")
+        W.payload = payload
+        W.sets_done += 1
+        return true
+    end,
+    phone = {
+        app_add = function() W.app_adds = (W.app_adds or 0) + 1 return 0x51 end,
+        app_remove = function() return true end,
+        app_poll = function() local n = W.launches W.launches = 0 return n end,
+        is_open = function() return W.phone_open end,
+    },
+}
+
+local env = setmetatable({ vise = v }, { __index = _G })
+local modules = {}
+-- run from scripts/: our modules in lib/, VISE's UI kit (ui_kit_*.luau from its scripts\\lib) in vise-lib/
+local DIRS = { "", "lib/", "vise-lib/" }
+env.require = function(name: string)
+    if modules[name] == nil then
+        local chunk = nil
+        for _, d in DIRS do
+            local ok, c = pcall(__load_script, d .. name .. ".luau", env)
+            if ok then chunk = c break end
+        end
+        assert(chunk, "module not found: " .. name)
+        modules[name] = chunk()
+    end
+    return modules[name]
+end
+local Draw = env.require("ui_kit_draw")
+Draw.use("record")
+local Core = env.require("vise_parq_core")
+__load_script("vise_parq.luau", env)()
+
+local function tick(n: number?)
+    for _ = 1, n or 1 do
+        local answers = W.answers
+        W.answers = {}
+        for _, m in answers do
+            for _, f in W.listeners[m.name] or {} do f(m.payload) end
+        end
+        local sent = W.sent
+        W.sent = {}
+        for _, m in sent do
+            local p = m.payload
+            if string.sub(m.name, 1, 10) == "vise-parq:" then table.insert(W.garage_msgs, m) end
+            if m.name == "vise-trailer-cash:book" then
+                local ok = W.cash + p.delta >= 0
+                if ok then W.cash += p.delta end
+                table.insert(W.answers, { name = "vise-trailer-cash:booked", payload = { n = p.n, ok = ok, why = if ok then nil else "funds", balance = W.cash } })
+            elseif m.name == "vise-trailer-cash:ask" then
+                table.insert(W.answers, { name = "vise-trailer-cash:account", payload = { balance = W.cash } })
+            elseif m.name == "vise-plate:copy" then
+                W.copies = (W.copies or 0) + 1
+                if W.stray then
+                    -- another script's question answered first: another car
+                    table.insert(W.answers, { name = "vise-plate:copied", payload = { ok = true, veh = string.rep("ab", 16), text = "WRONG1", keys = "AAAA,0BAC40AB8CFB0C90" } })
+                end
+                if (W.plate_fail or 0) > 0 then
+                    W.plate_fail -= 1 -- the game just put the car out: no plate on it yet
+                    table.insert(W.answers, { name = "vise-plate:copied", payload = { ok = false, why = "car_plate", veh = p.veh, text = "", keys = "" } })
+                else
+                    table.insert(W.answers, { name = "vise-plate:copied", payload = { ok = true, veh = p.veh, text = "II4060", keys = "AAAA,51BD3D233BD5DCC1" } })
+                end
+            end
+        end
+        W.frame = {}
+        for _, f in v.ticks do f(0.1) end
+        W.pad = {}
+    end
+end
+local function shows(s: string): boolean
+    for _, t in W.frame do
+        if string.find(t, s, 1, true) then return true end
+    end
+    return false
+end
+local function dump(name: string)
+    if not DUMP then return end
+    for _, q in (Draw :: any).state.record do
+        print(string.format("PIECE %s|%s|%.2f|%.2f|%.2f|%.2f|%d|%d|%d|%.3f|%s|%.5f|%.5f|%.5f|%.5f|%.2f", name, q[1], q[2], q[3], q[4], q[5],
+            q[6], q[7], q[8], q[9], tostring(q[10]), q[12], q[13], q[14], q[15], q[16]))
+    end
+end
+local function press(b: string)
+    W.pad[b] = true
+    tick()
+    tick()
+end
+
+-- 1. the icon (the game in German)
+W.lang = Core.joaat("de")
+tick(5)
+check(W.app_adds == 1, "phone icon added once")
+
+-- 2. into a bay for sale (German)
+W.lang = Core.joaat("de")
+local P, bay = 0, nil :: any
+for p = 1, #Core.PARKS do
+    local o = Core.offers(p, 77)
+    local best = nil
+    for k in o do
+        local b = Core.bay(k) :: any
+        if Core.run_length(b, o) >= 5 then best = b end
+    end
+    if best then P, bay = p, best break end
+end
+check(bay ~= nil, "a park with a section of 5+")
+W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = bay.x, bay.y, bay.z
+tick(10)
+check(W.gens_off > 0, "bays near you held (generators off): " .. W.gens_off)
+check(#W.objectives > 0 and string.find(W.objectives[#W.objectives], "zu kaufen", 1, true) ~= nil, "message in the bay for sale: " .. tostring(W.objectives[#W.objectives]))
+
+-- 3. open the app there: the bay's page in the car park
+W.phone_open = true
+W.launches = 1
+tick(3)
+-- the start screen first: the barrier, the word mark, a line of the agent, the barrier's sound
+check(shows("splash") and not shows(Core.PARKS[P].name), "the start screen shows first")
+check(W.sounds[#W.sounds] == "lib/vise_parq_open.wav", "the barrier sounds")
+local line_ok = false
+for _, t in Core.WORDS.de.tagline do if shows(t) then line_ok = true end end
+check(line_ok, "one of the agent's lines on the start screen")
+tick(9)
+dump("0_splash")
+tick(7)
+check(not shows("splash"), "the start screen goes by itself")
+dump("1_park")
+check(shows(Core.PARKS[P].name), "car park named: " .. Core.PARKS[P].name)
+check(shows("Ebene " .. bay.floor .. " von"), "the floor of the bay")
+check(shows("Platz " .. bay.no), "the bay you stand in is listed")
+check(shows("nebeneinander"), "the section is shown: side by side")
+local price = Core.price(bay, (function()
+    local s = table.clone(Core.offers(P, 77)) return s end)())
+check(shows(Core.format_price(price)), "its price " .. Core.format_price(price))
+-- 4. buy: A on the bay asks, "Nein" first
+local cash0 = W.cash
+press("A")
+check(shows("kaufen?"), "buying asks: " .. table.concat(W.frame, "|"))
+dump("1b_ask")
+press("A")
+check(W.cash == cash0, "a second press does not buy")
+press("A")
+press("DPAD_UP")
+press("A")
+tick(3)
+check(W.cash == cash0 - price, "paid " .. price .. " (" .. (cash0 - W.cash) .. ")")
+check(shows("Route") and shows("Verkaufen") and shows("Kennzeichen am Schild"), "the bay's own page")
+check(shows("stamp"), "the stamp lands on the bought bay")
+check(W.sounds[#W.sounds] == "lib/vise_parq_bought.wav", "the till rings")
+check(shows(Core.pitch(bay.key)), "the agent's line about the bay")
+dump("2_bought")
+check(W.sets_done > 0 and string.find(W.payload, bay.key, 1, true) ~= nil, "in the story save: " .. tostring(W.payload))
+-- 5. close, park a car there, get out: the plate goes on the sign
+press("B")
+press("B")
+W.ents[CAR] = { kind = "veh", model = CAR_MODEL, x = bay.x + 0.3, y = bay.y, z = bay.z }
+W.last_vehicle = CAR
+W.phone_open = false
+tick(40)
+check(W.copies == 1, "the plugin was asked for the car's plate once")
+check(string.find(W.payload, "II4060", 1, true) ~= nil, "car and plate saved")
+local signs, letters = 0, 0
+for _, e in W.ents do
+    if e.model == "0x1DF2474A8E400C44" then signs += 1 end
+    if type(e.model) == "string" and Core.PLATES.glyphs["0I" .. "F7A36823"] and e.model == Core.PLATES.glyphs["0I" .. "F7A36823"] then letters += 1 end
+end
+check(signs == 1, "one sign at the bay: " .. signs)
+check(W.ents[CAR] ~= nil, "your car was not swept away")
+local parts = 0
+for _, e in W.ents do if e.kind == "obj" then parts += 1 end end
+check(parts >= 3, "sign, holder, plate and letters made: " .. parts)
+-- an NPC car in another held bay goes
+local list = {}
+for k in Core.offers(P, 77) do if k ~= bay.key then table.insert(list, k) end end
+local other = Core.bay(list[1]) :: any
+W.ents["VEH-NPC-00000001"] = { kind = "veh", model = "0x0000000000000BAD", x = other.x, y = other.y, z = other.z }
+tick(25)
+check(W.ents["VEH-NPC-00000001"] == nil, "a car of the game in a bay for sale is taken away")
+
+-- 6. app again: the bay of yours where you stand
+W.phone_open = true
+W.launches = 1
+tick(3)
+press("A") -- a press skips the start screen
+check(not shows("splash"), "a press skips the start screen")
+check(shows("II4060") and shows("Banshee"), "the car's plate and name on the bay's page")
+dump("3_bay")
+-- toggle plate, route
+press("DPAD_DOWN")
+press("A")
+tick()
+check(shows("Aus"), "plate on the sign switched off")
+press("DPAD_UP")
+press("A")
+check(W.routes == 1, "route set")
+-- back to the list
+press("B")
+check(shows("Meine Plätze") and shows("Dein Imperium") and shows("1 Parkhaus"), "my spots list, with your empire")
+dump("4_mine")
+press("DPAD_RIGHT")
+check(shows("ab $"), "car parks to buy in, with prices")
+check(not shows("Parkhaus 1"), "no numbered car parks")
+dump("5_near")
+press("DPAD_LEFT")
+-- 6a. the game puts a car out of your garage into your bay (a mission car, type 8): it stays, and its plate
+-- goes on the sign
+W.ents[CAR] = nil
+W.last_vehicle = nil
+W.ents["VEH-GARAGE-00001"] = { kind = "veh", model = "0x00000000000000AB", pop = 8, x = bay.x + 0.2, y = bay.y, z = bay.z }
+local copies0 = W.copies
+tick(40)
+check(W.ents["VEH-GARAGE-00001"] ~= nil, "the garage's car in your bay stays")
+check(W.copies == copies0 + 1, "its plate read for the sign")
+check(string.find(W.payload, ",AB,", 1, true) ~= nil, "the sign's car is the garage's: " .. W.payload)
+W.ents[CAR] = W.ents["VEH-GARAGE-00001"]
+W.ents["VEH-GARAGE-00001"] = nil
+W.last_vehicle = CAR
+-- 6b. the game garage: Parq tells the plugin where the bay is, and that you are in that car park
+local lay, entered = nil, nil
+for _, e in W.garage_msgs do
+    if e.name == "vise-parq:garages" then lay = e.payload.s end
+    if e.name == "vise-parq:enter" then entered = e.payload.g end
+end
+check(type(lay) == "string" and string.match(lay, "^0|0,[%-%d.]+,[%-%d.]+,[%-%d.]+,[%-%d.]+$") ~= nil, "the garage layout sent: " .. tostring(lay))
+check(entered == 0, "the plugin told the player came into garage 0's car park")
+local held = nil
+for _, e in W.garage_msgs do if e.name == "vise-parq:held" then held = e.payload.s end end
+check(type(held) == "string" and #string.split(held, ";") > 100, "the bays to keep free sent to the plugin")
+check(string.find(W.payload, bay.key .. ",", 1, true) ~= nil and string.match(W.payload, ",0,0$") ~= nil, "garage and slot in the save")
+-- 6c. you drive the bay's car away: the bay forgets it, its plate comes off
+local car = W.ents[CAR]
+car.x += 40
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) == nil, "the car drove off: the plate came off: " .. W.payload)
+-- back in its bay: read again, and another script's answer for another car does not count
+car.x -= 40
+W.stray = true
+tick(30)
+W.stray = false
+check(string.find(W.payload, "II4060", 1, true) ~= nil and string.find(W.payload, "WRONG1", 1, true) == nil,
+    "back: its own plate, not another script's car: " .. W.payload)
+-- the game took the car elsewhere (delivery, another garage): the bay stays empty while you are there
+W.ents[CAR] = nil
+tick(40)
+check(string.find(W.payload, "II4060", 1, true) == nil, "an empty bay loses the plate: " .. W.payload)
+-- the car turns up somewhere else and you sit in it: it is not that bay's car any more (already gone here)
+W.ents[CAR] = car
+W.last_vehicle = CAR
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) ~= nil, "the car is back in its bay: its plate again")
+-- 6c2. the game puts the car out and its plate is not there yet: asked again a little later, never saved empty
+W.ents[CAR] = nil
+tick(40)
+W.ents[CAR] = car
+W.plate_fail = 1
+local cf = W.copies
+tick(100)
+check(W.copies >= cf + 2 and string.find(W.payload, "II4060", 1, true) ~= nil, "a plate not there yet is read again: " .. (W.copies - cf) .. " reads")
+-- 6d. the game's garage books: the bay's car is the one booked in its garage slot, wherever it is
+W.books = { [0] = { [0] = 77 } }
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) ~= nil, "books: the car in the bay is the booked one")
+car.x += 40 -- you drive it away: it is still booked here, so the sign keeps its plate
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) ~= nil, "books: driving the car keeps its plate (still booked here)")
+W.books[0][0] = nil -- the game parked it in another garage
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) == nil, "books: the slot is empty: the plate comes off")
+W.books[0][0] = 77 -- it comes back (the game put it here again), you are not there to see it
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) ~= nil, "books: the known car is back: its plate from afar")
+W.books[0][0] = 78 -- another car of yours, never seen: no plate yet
+tick(30)
+check(string.find(W.payload, "II4060", 1, true) == nil, "books: another car: the old plate comes off")
+W.books[0][0] = 77
+car.x -= 40
+tick(30)
+-- you get into your car in your bay: it is let go (a garage car could stay fixed in place)
+car.frozen = true
+W.in_vehicle = CAR
+tick(30)
+check(car.frozen == false, "the car you sit in, in your bay, is let go")
+W.in_vehicle = nil
+-- the car's place in the game garage: off the middle towards the lane, clear of the sign
+local lay2 = nil
+for _, e in W.garage_msgs do if e.name == "vise-parq:garages" then lay2 = e.payload.s end end
+local gx, gy = string.match(lay2 or "", "^0|0,([%-%d.]+),([%-%d.]+),")
+local off = if gx then math.sqrt((tonumber(gx) - bay.x) ^ 2 + (tonumber(gy) - bay.y) ^ 2) else -1
+check(math.abs(off - Core.car_shift(bay)) < 0.02, string.format("the car's place is %.2f m off the middle (%.2f)", off, Core.car_shift(bay)))
+-- 7. sell: not while a car stands there, then yes
+press("A")
+press("DPAD_DOWN")
+press("DPAD_DOWN")
+press("A")
+check(not shows("verkaufen?") and shows("Da steht ein Auto"), "no selling while a car stands there")
+W.ents[CAR] = nil
+W.last_vehicle = nil
+-- away from the car park the game has your garage's cars put away: no selling from afar
+local me = W.ents[PLAYER]
+local hx, hy = me.x, me.y
+me.x, me.y = me.x + 500, me.y + 500
+tick(10)
+press("A")
+check(not shows("verkaufen?") and shows("Fahr zum Parkhaus"), "no selling from afar")
+me.x, me.y = hx, hy
+tick(30)
+press("A")
+check(not shows("verkaufen?"), "not right after you came back: the game may still put the cars out")
+tick(90)
+press("A")
+check(shows("verkaufen?"), "sell asks")
+dump("6_sell")
+local back_ = Core.sell_price(price)
+local c1 = W.cash
+press("A")
+tick(3)
+check(W.cash == c1 + back_, "sold for " .. back_)
+check(string.find(W.payload, bay.key, 1, true) == nil, "gone from the save")
+tick(5)
+local signs2 = 0
+for _, e in W.ents do if e.model == "0x1DF2474A8E400C44" then signs2 += 1 end end
+check(signs2 == 0, "the sign is gone")
+
+-- 8. English, unload
+W.lang = Core.joaat("en")
+tick(40)
+check(shows("My spots") or shows("Buy"), "English words")
+W.lang = Core.joaat("ja")
+tick(40)
+check(Core.language == "en", "Japanese without the game's font: English for now")
+-- every press has its sound: back its own
+local function heard(f: () -> ()): string?
+    local n = #W.sounds
+    f()
+    return if #W.sounds > n then W.sounds[n + 1] else nil
+end
+check(heard(function() press("B") end) == "lib/vise_parq_back.wav", "back has its own sound")
+for _, f in v.unloads do f("reload") end
+check(W.gens_on > 0, "bays let go on unload")
+
+for _, l in W.logs do if string.find(l, "failed", 1, true) then print("  log: " .. l) end end
+print(string.format("%d passed, %d failed", passed, failed))
+if failed > 0 then error("tests failed") end

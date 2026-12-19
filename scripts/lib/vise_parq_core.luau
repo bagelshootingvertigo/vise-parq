@@ -1,0 +1,925 @@
+--!strict
+-- vise_parq_core: everything of Parq that needs no game: the car parks and their bays, which bays are for
+-- sale and what they cost, the save, the words in every language. Tested offline (tests/core_test.luau).
+
+local Parks = require("vise_parq_parks")
+local Plates = require("vise_parq_plates")
+local Words = require("vise_parq_words")
+
+local Core = {}
+Core.PARKS = Parks :: { any }
+Core.PLATES = Plates :: any
+
+-- ------------------------------------------------------------------ bays
+
+export type Bay = {
+    key: string, -- "park:row:index" (all 1-based), stable: the save keeps it
+    park: number, row: number, i: number,
+    floor: number, -- 1 = the lowest floor
+    no: number, -- the bay's number on its floor (1, 2, ...)
+    x: number, y: number, z: number, -- the bay's middle, on the floor
+    h: number, -- the row's heading (radians)
+    ax: number, ay: number, -- along the row
+    w: number, d: number, -- half width (along the row), half depth (across)
+}
+
+local bay_cache: { [number]: { Bay } } = {}
+local bay_by_key: { [string]: Bay } = {}
+
+-- All bays of a car park, row by row, numbered per floor.
+function Core.bays(p: number): { Bay }
+    local c = bay_cache[p]
+    if c then
+        return c
+    end
+    local park = Parks[p]
+    local out: { Bay } = {}
+    local per_floor: { [number]: number } = {}
+    if park then
+        for r, row in park.rows do
+            local ax, ay = math.cos(row[4]), math.sin(row[4])
+            local n = row[7]
+            local w = 2 * row[5] / n
+            for i = 1, n do
+                local c0 = -row[5] + w * (i - 0.5)
+                local f = row[8]
+                per_floor[f] = (per_floor[f] or 0) + 1
+                local b: Bay = {
+                    key = p .. ":" .. r .. ":" .. i, park = p, row = r, i = i, floor = f, no = per_floor[f],
+                    x = row[1] + ax * c0, y = row[2] + ay * c0, z = row[3], h = row[4], ax = ax, ay = ay,
+                    w = w / 2, d = row[6],
+                }
+                table.insert(out, b)
+                bay_by_key[b.key] = b
+            end
+        end
+    end
+    bay_cache[p] = out
+    return out
+end
+
+-- The bay for a key, or nil.
+function Core.bay(key: string): Bay?
+    local b = bay_by_key[key]
+    if b then
+        return b
+    end
+    local p = string.match(key, "^(%d+):%d+:%d+$")
+    local pn = tonumber(p)
+    if pn == nil or Parks[pn] == nil or bay_cache[pn] then
+        return nil
+    end
+    Core.bays(pn)
+    return bay_by_key[key]
+end
+
+-- The bay a point lies in (within `slack` metres of its edges), or nil.
+function Core.bay_at(x: number, y: number, z: number, slack: number?): Bay?
+    local s = slack or 0
+    for p, park in Parks do
+        if (x - park.x) ^ 2 + (y - park.y) ^ 2 < 160 * 160 then
+            for r, row in park.rows do
+                if math.abs(z - row[3]) < 2.2 then
+                    local dx, dy = x - row[1], y - row[2]
+                    if dx * dx + dy * dy < (row[5] + row[6] + 1 + s) ^ 2 then
+                        local ax, ay = math.cos(row[4]), math.sin(row[4])
+                        local u, v = dx * ax + dy * ay, -dx * ay + dy * ax
+                        if math.abs(u) <= row[5] + s and math.abs(v) <= row[6] + s then
+                            local w = 2 * row[5] / row[7]
+                            local i = math.clamp(math.floor((u + row[5]) / w), 0, row[7] - 1) + 1
+                            return Core.bay(p .. ":" .. r .. ":" .. i)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- The floor of a car park at height z (1 = the lowest): the floor whose rows are nearest below or at z.
+function Core.floor_of(p: number, z: number): number
+    local park = Parks[p]
+    local low: { [number]: number } = {}
+    for _, row in park.rows do
+        low[row[8]] = math.min(low[row[8]] or math.huge, row[3])
+    end
+    local best, bd = 1, math.huge
+    for f, fz in low do
+        local d = z - fz
+        local cost = if d >= -1.0 then d else 100 - d
+        if cost < bd then
+            best, bd = f, cost
+        end
+    end
+    return best
+end
+
+-- The car park nearest a point and how far (2D), or nil.
+function Core.nearest_park(x: number, y: number): (number?, number)
+    local best, bd = nil, math.huge
+    for p, park in Parks do
+        local d = math.sqrt((x - park.x) ^ 2 + (y - park.y) ^ 2)
+        if d < bd then
+            best, bd = p, d
+        end
+    end
+    return best, bd
+end
+
+function Core.dist2d(ax: number, ay: number, bx: number, by: number): number
+    return math.sqrt((ax - bx) ^ 2 + (ay - by) ^ 2)
+end
+
+-- ------------------------------------------------------------------ which bays are for sale
+
+-- A small random number source with its own seed (the same seed gives the same bays every time).
+local function rng(seed: number): () -> number
+    local s = bit32.band(seed * 2654435761 + 0x9E3779B9, 0xFFFFFFFF)
+    if s == 0 then
+        s = 0x1234567
+    end
+    return function(): number
+        s = bit32.bxor(s, bit32.lshift(s, 13))
+        s = bit32.bxor(s, bit32.rshift(s, 17))
+        s = bit32.bxor(s, bit32.lshift(s, 5))
+        s = bit32.band(s, 0xFFFFFFFF)
+        return s / 4294967296
+    end
+end
+
+-- How likely a floor has anything for sale, per price tier (1 cheap .. 5 dear); dear car parks more often
+-- have whole sections of 5 or 6 side by side.
+local FLOOR_CHANCE = { 0.28, 0.36, 0.44, 0.52, 0.60 }
+local SECTION_CHANCE = { 0, 0, 0.08, 0.30, 0.45 }
+
+-- The bays of a car park that are for sale (key -> true). `seed` changes the whole offer (the save keeps it);
+-- `owned` are bays the player has: never offered. Some floors have none, some 1, 2 or 3 side by side, dear car
+-- parks also whole sections.
+function Core.offers(p: number, seed: number, owned: { [string]: any }?): { [string]: boolean }
+    local park = Parks[p]
+    local out: { [string]: boolean } = {}
+    if not park then
+        return out
+    end
+    local rand = rng(p * 7919 + seed * 104729)
+    local tier = park.tier
+    for f = 1, park.floors do
+        local rows = {}
+        for r, row in park.rows do
+            if row[8] == f then
+                table.insert(rows, r)
+            end
+        end
+        if #rows > 0 and rand() < FLOOR_CHANCE[tier] then
+            local groups = 1
+            if rand() < 0.25 then
+                groups = 2
+            end
+            for _ = 1, groups do
+                local roll = rand()
+                local size
+                if rand() < SECTION_CHANCE[tier] then
+                    size = if rand() < 0.5 then 5 else 6
+                elseif roll < 0.45 then
+                    size = 1
+                elseif roll < 0.8 then
+                    size = 2
+                else
+                    size = 3
+                end
+                -- a row long enough; else smaller
+                local fits = {}
+                while #fits == 0 and size >= 1 do
+                    for _, r in rows do
+                        if park.rows[r][7] >= size then
+                            table.insert(fits, r)
+                        end
+                    end
+                    if #fits == 0 then
+                        size -= 1
+                    end
+                end
+                if #fits > 0 then
+                    local r = fits[1 + math.floor(rand() * #fits)]
+                    local n = park.rows[r][7]
+                    local start = 1 + math.floor(rand() * (n - size + 1))
+                    for i = start, start + size - 1 do
+                        out[p .. ":" .. r .. ":" .. i] = true
+                    end
+                end
+            end
+        end
+    end
+    if owned then
+        for k in owned do
+            out[k] = nil
+        end
+    end
+    return out
+end
+
+-- ------------------------------------------------------------------ prices
+
+local BASE = { 22000, 34000, 52000, 80000, 125000 }
+
+-- A small fixed wobble per bay (-1 .. 1), so neighbouring car parks of one tier do not all cost the same.
+local function wobble(key: string): number
+    local h = 2166136261
+    for i = 1, #key do
+        h = bit32.band(bit32.bxor(h, string.byte(key, i)) * 16777619, 0xFFFFFFFF)
+    end
+    return (h % 2001) / 1000 - 1
+end
+
+-- What a bay costs: the area (tier), the floor (the lowest dearer, the top one, often open to the sky,
+-- cheaper), and whether the bay left or right of it can be bought too (each such neighbour adds 6 %: room to
+-- grow). `buyable` holds the bays for sale and the player's own.
+function Core.price(b: Bay, buyable: { [string]: any }): number
+    local park = Parks[b.park]
+    local v = BASE[park.tier]
+    if b.floor == 1 then
+        v *= 1.08
+    elseif b.floor == park.floors then
+        v *= 0.9
+    end
+    local nb = 0
+    for _, i in { b.i - 1, b.i + 1 } do
+        if buyable[b.park .. ":" .. b.row .. ":" .. i] then
+            nb += 1
+        end
+    end
+    v *= 1 + 0.06 * nb
+    v *= 1 + 0.08 * wobble(b.key)
+    return math.floor(v / 500 + 0.5) * 500
+end
+
+-- What selling pays back (80 %).
+function Core.sell_price(paid: number): number
+    return math.floor(paid * 0.8 / 100 + 0.5) * 100
+end
+
+-- Runs of bays side by side in the same row within a set (for "5 side by side").
+function Core.run_length(b: Bay, set: { [string]: any }): number
+    local n = 1
+    local i = b.i - 1
+    while set[b.park .. ":" .. b.row .. ":" .. i] do
+        n += 1
+        i -= 1
+    end
+    i = b.i + 1
+    while set[b.park .. ":" .. b.row .. ":" .. i] do
+        n += 1
+        i += 1
+    end
+    return n
+end
+
+-- ------------------------------------------------------------------ the player's bays and the save
+
+export type Car = { model: string, plate: string, bg: string }
+-- g: the game garage (0 .. GARAGES-1) the bay's car park has; s: the bay's car slot in it (0 .. GARAGE_BAYS-1)
+export type Owned = { key: string, paid: number, plate_on: boolean, car: Car?, g: number, s: number }
+export type Save = { seed: number, bays: { Owned } }
+
+-- A story save holds at most 4096 bytes: at most about 52 a bay, so at most this many bays (older saves could
+-- hold 90: those still load).
+Core.MAX_BAYS = 75
+local LOAD_MAX = 90
+-- The game garages (vise-parq-garage): one per car park you have bays in, so this many car parks, and this
+-- many bays in each.
+Core.GARAGES = 16
+Core.GARAGE_BAYS = 20
+
+local TILE_KEY: { [number]: string } = {}
+for k, e in Plates.plates do
+    TILE_KEY[e.tile] = k
+end
+
+local function clean(s: unknown, max: number): string
+    if type(s) ~= "string" then
+        return ""
+    end
+    local t = string.gsub(s, "[;,|%c]", " ")
+    return string.sub(t, 1, max)
+end
+
+-- The save as one line: "S3;seed;key,paid/500,on,model,plate,plate picture,garage,slot;..." (model as hex without
+-- 0x and leading zeros, the plate picture as its number in the atlas)
+function Core.encode_save(sv: Save): string
+    local parts = { "S3", tostring(math.floor(sv.seed)) }
+    for _, o in sv.bays do
+        local c = o.car
+        local model, plate, tile = "", "", ""
+        if c then
+            model = string.gsub(string.upper(string.gsub(c.model, "^0[xX]", "")), "^0+", "")
+            plate = clean(c.plate, 8)
+            local e = Plates.plates[c.bg]
+            tile = if e then tostring(e.tile) else ""
+        end
+        table.insert(parts, table.concat({ o.key, tostring(math.floor(o.paid / 500 + 0.5)),
+            if o.plate_on then "1" else "0", model, plate, tile, tostring(o.g), tostring(o.s) }, ","))
+    end
+    return table.concat(parts, ";")
+end
+
+-- The other way; a fresh save (a new seed from `seed_hint`) for anything that is not a save.
+function Core.decode_save(s: unknown, seed_hint: number?): Save
+    local sv: Save = { seed = math.floor((seed_hint or 1) % 1000000) + 1, bays = {} }
+    if type(s) ~= "string" then
+        return sv
+    end
+    local parts = string.split(s, ";")
+    if parts[1] ~= "S2" and parts[1] ~= "S3" then
+        return sv
+    end
+    sv.seed = tonumber(parts[2]) or sv.seed
+    local seen = {}
+    for i = 3, #parts do
+        local f = string.split(parts[i], ",")
+        local key = f[1] or ""
+        if Core.bay(key) and not seen[key] and #sv.bays < LOAD_MAX then
+            seen[key] = true
+            local o: Owned = { key = key, paid = (tonumber(f[2]) or 0) * 500, plate_on = f[3] ~= "0", car = nil,
+                g = tonumber(f[7]) or -1, s = tonumber(f[8]) or -1 }
+            local m = f[4] or ""
+            if m ~= "" and #m <= 16 and string.match(m, "^%x+$") then
+                o.car = { model = "0x" .. string.rep("0", 16 - #m) .. m, plate = f[5] or "",
+                    bg = TILE_KEY[tonumber(f[6]) or -1] or Core.DEFAULT_PLATE }
+            end
+            table.insert(sv.bays, o)
+        end
+    end
+    Core.fix_garages(sv)
+    return sv
+end
+
+-- ------------------------------------------------------------------ the game garages
+
+local function park_of(key: string): number
+    return tonumber(string.match(key, "^(%d+):")) or 0
+end
+
+-- Where a new bay of `key` goes: its car park's garage (a free one when the player has no bay there yet) and the
+-- lowest free slot in it. nil and why ("parks": bays in too many car parks, "park_full": this one is full).
+function Core.place_for(sv: Save, key: string): (number?, number?, string?)
+    local p = park_of(key)
+    local g: number? = nil
+    local used_g: { [number]: boolean } = {}
+    local used_s: { [number]: boolean } = {}
+    for _, o in sv.bays do
+        if o.g >= 0 then
+            used_g[o.g] = true
+            if park_of(o.key) == p then
+                g = o.g
+                used_s[o.s] = true
+            end
+        end
+    end
+    if g == nil then
+        for i = 0, Core.GARAGES - 1 do
+            if not used_g[i] then
+                g = i
+                break
+            end
+        end
+        if g == nil then
+            return nil, nil, "parks"
+        end
+    end
+    for slot = 0, Core.GARAGE_BAYS - 1 do
+        if not used_s[slot] then
+            return g, slot, nil
+        end
+    end
+    return nil, nil, "park_full"
+end
+
+-- Every bay a garage and a slot of its own, one garage per car park (older saves had none). A bay that fits in
+-- none keeps -1: it is a bay, but not part of a game garage.
+function Core.fix_garages(sv: Save)
+    local park_g: { [number]: number } = {}
+    local g_park: { [number]: number } = {}
+    local slots: { [number]: { [number]: boolean } } = {}
+    local later: { Owned } = {}
+    for _, o in sv.bays do
+        local p = park_of(o.key)
+        local ok = o.g >= 0 and o.g < Core.GARAGES and o.s >= 0 and o.s < Core.GARAGE_BAYS
+            and (park_g[p] == nil or park_g[p] == o.g) and (g_park[o.g] == nil or g_park[o.g] == p)
+            and not (slots[o.g] and slots[o.g][o.s])
+        if ok then
+            park_g[p], g_park[o.g] = o.g, p
+            slots[o.g] = slots[o.g] or {}
+            slots[o.g][o.s] = true
+        else
+            o.g, o.s = -1, -1
+            table.insert(later, o)
+        end
+    end
+    for _, o in later do
+        local g, slot = Core.place_for(sv, o.key)
+        if g and slot then
+            o.g, o.s = g, slot
+        end
+    end
+end
+
+-- What the garage plugin needs: "g|slot,x,y,z,heading|...;g|..." for every garage in use. heading(b) is the
+-- heading a car stands at in that bay (nose to the lane).
+-- The sign stands on the bay's back line; the game puts a car of your garage this far from the bay's middle
+-- towards the lane, so a long car (half length up to 2.75 m) still keeps 0.35 m from the sign.
+Core.SIGN_IN = 0.05 -- how far inside the back line the sign's pole stands
+function Core.car_shift(b: Bay): number
+    return math.clamp(3.1 - (b.d - Core.SIGN_IN), 0, 1.0)
+end
+
+-- Where the sign's pole stands: depth t from the bay middle towards its back side, and the floor height there.
+-- The back line, or up to SIGN_REACH behind it when a wheel stop or a kerb is in the way: the first spot with a
+-- flat floor around the pole. ground(t, lat) is the floor height at depth t and lat to the side, nil while the
+-- game has no floor there yet; then nil, nil: ask again later. No flat spot: the back line, floor unknown.
+Core.SIGN_REACH = 1.0
+local AROUND = { { 0.1, 0 }, { -0.1, 0 }, { 0, 0.1 }, { 0, -0.1 } }
+function Core.sign_spot(b: Bay, ground: (number, number) -> number?): (number?, number?)
+    local base = b.d - Core.SIGN_IN
+    for i = 0, math.floor(Core.SIGN_REACH / 0.05 + 0.5) do
+        local t = base + i * 0.05
+        local z0 = ground(t, 0)
+        if z0 == nil then
+            return nil, nil
+        end
+        local lo, hi = z0, z0
+        for _, d in AROUND do
+            local z = ground(t + d[1], d[2])
+            if z == nil then
+                return nil, nil
+            end
+            lo, hi = math.min(lo, z), math.max(hi, z)
+        end
+        if hi - lo <= 0.03 and z0 - b.z > -0.15 and z0 - b.z < 0.3 then
+            return t, z0
+        end
+    end
+    return base, nil
+end
+
+function Core.garage_layout(sv: Save, heading: (Bay) -> number, spot: ((Bay) -> (number, number))?): string
+    local by: { [number]: { string } } = {}
+    for _, o in sv.bays do
+        local b = Core.bay(o.key)
+        if b and o.g >= 0 then
+            local l = by[o.g] or {}
+            by[o.g] = l
+            local x, y = b.x, b.y
+            if spot then
+                x, y = spot(b)
+            end
+            table.insert(l, string.format("%d,%.2f,%.2f,%.2f,%.4f", o.s, x, y, b.z, heading(b)))
+        end
+    end
+    local out = {}
+    for g = 0, Core.GARAGES - 1 do
+        local l = by[g]
+        if l then
+            table.sort(l)
+            table.insert(out, tostring(g) .. "|" .. table.concat(l, "|"))
+        end
+    end
+    return table.concat(out, ";")
+end
+
+-- The garage of a car park, if the player has bays there.
+function Core.garage_of(sv: Save, p: number): number?
+    for _, o in sv.bays do
+        if o.g >= 0 and park_of(o.key) == p then
+            return o.g
+        end
+    end
+    return nil
+end
+
+function Core.owned_set(sv: Save): { [string]: Owned }
+    local s = {}
+    for _, o in sv.bays do
+        s[o.key] = o
+    end
+    return s
+end
+
+-- The player's bays grouped by car park, nearest car park first; within one by floor and number.
+function Core.my_groups(sv: Save, px: number, py: number): { { park: number, dist: number, bays: { Owned } } }
+    local by: { [number]: { Owned } } = {}
+    for _, o in sv.bays do
+        local b = Core.bay(o.key)
+        if b then
+            by[b.park] = by[b.park] or {}
+            table.insert(by[b.park], o)
+        end
+    end
+    local out = {}
+    for p, list in by do
+        table.sort(list, function(a, b)
+            local ba, bb = Core.bay(a.key) :: Bay, Core.bay(b.key) :: Bay
+            if ba.floor ~= bb.floor then
+                return ba.floor < bb.floor
+            end
+            return ba.no < bb.no
+        end)
+        table.insert(out, { park = p, dist = Core.dist2d(px, py, Parks[p].x, Parks[p].y), bays = list })
+    end
+    table.sort(out, function(a, b)
+        return a.dist < b.dist
+    end)
+    return out
+end
+
+-- ------------------------------------------------------------------ plates
+
+-- The plate entry for a background key (either byte order), or nil.
+function Core.plate(bg: string): any
+    local P = Plates.plates
+    local e = P[string.upper(bg)]
+    if e then
+        return e, string.upper(bg)
+    end
+    if #bg == 16 then
+        local r = {}
+        for i = 15, 1, -2 do
+            table.insert(r, string.sub(bg, i, i + 1))
+        end
+        local k = string.upper(table.concat(r))
+        if P[k] then
+            return P[k], k
+        end
+    end
+    return nil, nil
+end
+
+Core.DEFAULT_PLATE = "51BD3D233BD5DCC1" -- the Leonida plate with the flamingo
+
+-- ------------------------------------------------------------------ text
+
+function Core.format_price(n: number): string
+    local s = tostring(math.floor(math.abs(n)))
+    local out = ""
+    while #s > 3 do
+        out = "," .. string.sub(s, -3) .. out
+        s = string.sub(s, 1, -4)
+    end
+    return (if n < 0 then "-$" else "$") .. s .. out
+end
+
+function Core.format_distance(m: number): string
+    if m < 1000 then
+        return string.format("%d m", math.floor(m / 10 + 0.5) * 10)
+    end
+    return string.format("%.1f km", m / 1000)
+end
+
+-- Words. Latin languages first; ru, ja, ko, zh need the game's own font (the app checks that and shows
+-- English where the font has no such letters).
+type Lang = { [string]: string }
+Core.LANGS = {
+    en = {
+        app = "Parq", mine = "My spots", buy = "Buy", spots = "%d spots", spot = "Spot %d", floor = "Level %d",
+        free = "%d free", from = "from %s", none_mine = "No concrete in your name yet. Have a look under Buy.", here = "You are here",
+        buy_now = "Buy", route = "Route", sell = "Sell", sell_ask = "Sell for %s?", yes = "Yes", no = "No",
+        plate = "Plate on sign", on = "On", off = "Off", car = "Car", no_car = "Park a car here",
+        bought = "Spot %d is yours. Welcome to the concrete elite!", sold = "Sold for %s. Concrete comes and goes.", no_money = "Your account says no.", no_pay = "Paying is not possible right now",
+        route_set = "Route set", nothing = "All gone here. Concrete is in demand.", side = "%d side by side", taken = "taken",
+        yours = "yours", for_sale = "for sale", paying = "Paying...", nearby = "Nearby", park = "Car park",
+        full = "You hold the most spots there can be",
+        garage_parks = "Your spots are in the most car parks there can be",
+        garage_full = "This car park has the most spots there can be",
+        sell_car = "A car stands there: take it out first",
+        sell_there = "Drive to the car park to sell this spot",
+        spots_one = "1 spot",
+        you = "You",
+        floor_of = "Level %d of %d",
+        none_floor = "Nothing for sale on this level",
+        buy_ask = "Buy spot %d for %s?",
+        empire = "Your empire", parks_n = "%d car parks", parks_one = "1 car park", worth = "worth %s",
+        owned_band = "Yours",
+    },
+    de = {
+        app = "Parq", mine = "Meine Plätze", buy = "Kaufen", spots = "%d Plätze", spot = "Platz %d", floor = "Ebene %d",
+        free = "%d frei", from = "ab %s", none_mine = "Noch kein Beton auf deinen Namen. Schau unter Kaufen.", here = "Du stehst hier",
+        buy_now = "Kaufen", route = "Route", sell = "Verkaufen", sell_ask = "Für %s verkaufen?", yes = "Ja", no = "Nein",
+        plate = "Kennzeichen am Schild", on = "An", off = "Aus", car = "Auto", no_car = "Park hier ein Auto",
+        bought = "Platz %d gehört dir. Willkommen im Beton-Adel!", sold = "Für %s verkauft. Beton kommt und geht.", no_money = "Dein Konto sagt nein.", no_pay = "Bezahlen geht gerade nicht",
+        route_set = "Route gesetzt", nothing = "Hier ist alles weg. Beton ist gefragt.", side = "%d nebeneinander", taken = "vergeben",
+        yours = "deins", for_sale = "zu kaufen", paying = "Bezahle...", nearby = "In der Nähe", park = "Parkhaus",
+        full = "Mehr Plätze gehen nicht",
+        garage_parks = "Du hast schon Plätze in so vielen Parkhäusern wie möglich",
+        garage_full = "In diesem Parkhaus gehen nicht mehr Plätze",
+        sell_car = "Da steht ein Auto: fahr es erst raus",
+        sell_there = "Fahr zum Parkhaus, um den Platz zu verkaufen",
+        spots_one = "1 Platz",
+        you = "Du",
+        floor_of = "Ebene %d von %d",
+        none_floor = "Auf dieser Ebene ist nichts frei",
+        buy_ask = "Platz %d für %s kaufen?",
+        empire = "Dein Imperium", parks_n = "%d Parkhäuser", parks_one = "1 Parkhaus", worth = "Wert %s",
+        owned_band = "Gehört dir",
+    },
+    fr = {
+        app = "Parq", mine = "Mes places", buy = "Acheter", spots = "%d places", spot = "Place %d", floor = "Niveau %d",
+        free = "%d libres", from = "dès %s", none_mine = "Aucun béton à votre nom. Regardez sous Acheter.", here = "Vous êtes ici",
+        buy_now = "Acheter", route = "Itinéraire", sell = "Vendre", sell_ask = "Vendre pour %s ?", yes = "Oui", no = "Non",
+        plate = "Plaque sur le panneau", on = "Oui", off = "Non", car = "Voiture", no_car = "Garez une voiture ici",
+        bought = "La place %d est à vous. Vous voilà magnat du béton !", sold = "Vendue pour %s. Le béton va et vient.", no_money = "Votre compte dit non.", no_pay = "Paiement impossible pour l'instant",
+        route_set = "Itinéraire défini", nothing = "Tout est parti ici. Le béton s'arrache.", side = "%d côte à côte", taken = "prise",
+        yours = "à vous", for_sale = "à vendre", paying = "Paiement...", nearby = "À proximité", park = "Parking",
+        full = "Nombre maximal de places atteint",
+        garage_parks = "Vos places sont déjà dans le nombre maximal de parkings",
+        garage_full = "Ce parking a déjà le nombre maximal de places",
+        sell_car = "Une voiture y est garée : sortez-la d'abord",
+        sell_there = "Rendez-vous au parking pour vendre cette place",
+        spots_one = "1 place",
+        you = "Vous",
+        floor_of = "Niveau %d sur %d",
+        none_floor = "Rien à vendre à ce niveau",
+        buy_ask = "Acheter la place %d pour %s ?",
+        empire = "Votre empire", parks_n = "%d parkings", parks_one = "1 parking", worth = "valeur %s",
+        owned_band = "À vous",
+    },
+    es = {
+        app = "Parq", mine = "Mis plazas", buy = "Comprar", spots = "%d plazas", spot = "Plaza %d", floor = "Planta %d",
+        free = "%d libres", from = "desde %s", none_mine = "Aún no hay hormigón a tu nombre. Mira en Comprar.", here = "Estás aquí",
+        buy_now = "Comprar", route = "Ruta", sell = "Vender", sell_ask = "¿Vender por %s?", yes = "Sí", no = "No",
+        plate = "Matrícula en el cartel", on = "Sí", off = "No", car = "Coche", no_car = "Aparca un coche aquí",
+        bought = "La plaza %d es tuya. ¡Ya eres magnate del hormigón!", sold = "Vendida por %s. El hormigón va y viene.", no_money = "Tu cuenta dice que no.", no_pay = "Ahora no se puede pagar",
+        route_set = "Ruta marcada", nothing = "Aquí se agotó todo. El hormigón vuela.", side = "%d juntas", taken = "ocupada",
+        yours = "tuya", for_sale = "en venta", paying = "Pagando...", nearby = "Cerca", park = "Aparcamiento",
+        full = "Ya tienes el máximo de plazas",
+        garage_parks = "Ya tienes plazas en el máximo de aparcamientos",
+        garage_full = "Este aparcamiento ya tiene el máximo de plazas",
+        sell_car = "Hay un coche aparcado: sácalo primero",
+        sell_there = "Ve al aparcamiento para vender esta plaza",
+        spots_one = "1 plaza",
+        you = "Tú",
+        floor_of = "Planta %d de %d",
+        none_floor = "Nada en venta en esta planta",
+        buy_ask = "¿Comprar la plaza %d por %s?",
+        empire = "Tu imperio", parks_n = "%d aparcamientos", parks_one = "1 aparcamiento", worth = "valor %s",
+        owned_band = "Tuya",
+    },
+    it = {
+        app = "Parq", mine = "I miei posti", buy = "Compra", spots = "%d posti", spot = "Posto %d", floor = "Piano %d",
+        free = "%d liberi", from = "da %s", none_mine = "Ancora nessun cemento a tuo nome. Guarda in Compra.", here = "Sei qui",
+        buy_now = "Compra", route = "Percorso", sell = "Vendi", sell_ask = "Vendere per %s?", yes = "Sì", no = "No",
+        plate = "Targa sul cartello", on = "Sì", off = "No", car = "Auto", no_car = "Parcheggia un'auto qui",
+        bought = "Il posto %d è tuo. Ora sei un magnate del cemento!", sold = "Venduto per %s. Il cemento va e viene.", no_money = "Il tuo conto dice di no.", no_pay = "Pagamento non possibile ora",
+        route_set = "Percorso impostato", nothing = "Qui è tutto esaurito. Il cemento va a ruba.", side = "%d affiancati", taken = "occupato",
+        yours = "tuo", for_sale = "in vendita", paying = "Pagamento...", nearby = "Vicino", park = "Parcheggio",
+        full = "Hai già il numero massimo di posti",
+        garage_parks = "Hai già posti nel numero massimo di parcheggi",
+        garage_full = "Questo parcheggio ha già il numero massimo di posti",
+        sell_car = "C'è un'auto parcheggiata: portala via prima",
+        sell_there = "Vai al parcheggio per vendere questo posto",
+        spots_one = "1 posto",
+        you = "Tu",
+        floor_of = "Piano %d di %d",
+        none_floor = "Niente in vendita su questo piano",
+        buy_ask = "Comprare il posto %d per %s?",
+        empire = "Il tuo impero", parks_n = "%d parcheggi", parks_one = "1 parcheggio", worth = "valore %s",
+        owned_band = "Tuo",
+    },
+    pt = {
+        app = "Parq", mine = "Minhas vagas", buy = "Comprar", spots = "%d vagas", spot = "Vaga %d", floor = "Piso %d",
+        free = "%d livres", from = "a partir de %s", none_mine = "Nenhum concreto no seu nome ainda. Veja em Comprar.", here = "Você está aqui",
+        buy_now = "Comprar", route = "Rota", sell = "Vender", sell_ask = "Vender por %s?", yes = "Sim", no = "Não",
+        plate = "Placa no letreiro", on = "Sim", off = "Não", car = "Carro", no_car = "Estacione um carro aqui",
+        bought = "A vaga %d é sua. Agora você é magnata do concreto!", sold = "Vendida por %s. Concreto vem e vai.", no_money = "Sua conta diz não.", no_pay = "Pagamento indisponível agora",
+        route_set = "Rota definida", nothing = "Acabou tudo aqui. Concreto está em alta.", side = "%d lado a lado", taken = "ocupada",
+        yours = "sua", for_sale = "à venda", paying = "Pagando...", nearby = "Por perto", park = "Estacionamento",
+        full = "Você já tem o máximo de vagas",
+        garage_parks = "Você já tem vagas no máximo de estacionamentos",
+        garage_full = "Este estacionamento já tem o máximo de vagas",
+        sell_car = "Há um carro ali: tire-o primeiro",
+        sell_there = "Vá ao estacionamento para vender esta vaga",
+        spots_one = "1 vaga",
+        you = "Você",
+        floor_of = "Piso %d de %d",
+        none_floor = "Nada à venda neste piso",
+        buy_ask = "Comprar a vaga %d por %s?",
+        empire = "Seu império", parks_n = "%d estacionamentos", parks_one = "1 estacionamento", worth = "valor %s",
+        owned_band = "Sua",
+    },
+    pl = {
+        app = "Parq", mine = "Moje miejsca", buy = "Kup", spots = "%d miejsc", spot = "Miejsce %d", floor = "Poziom %d",
+        free = "%d wolne", from = "od %s", none_mine = "Jeszcze żadnego betonu na twoje nazwisko. Zajrzyj do Kup.", here = "Jesteś tutaj",
+        buy_now = "Kup", route = "Trasa", sell = "Sprzedaj", sell_ask = "Sprzedać za %s?", yes = "Tak", no = "Nie",
+        plate = "Tablica na znaku", on = "Wł.", off = "Wył.", car = "Auto", no_car = "Zaparkuj tu auto",
+        bought = "Miejsce %d jest twoje. Witaj wśród betonowych magnatów!", sold = "Sprzedane za %s. Beton przychodzi i odchodzi.", no_money = "Twoje konto mówi nie.", no_pay = "Płatność teraz niemożliwa",
+        route_set = "Trasa ustawiona", nothing = "Tu wszystko wykupione. Beton idzie jak woda.", side = "%d obok siebie", taken = "zajęte",
+        yours = "twoje", for_sale = "na sprzedaż", paying = "Płacę...", nearby = "W pobliżu", park = "Parking",
+        full = "Masz już maksymalną liczbę miejsc",
+        garage_parks = "Masz już miejsca w maksymalnej liczbie parkingów",
+        garage_full = "Ten parking ma już maksymalną liczbę miejsc",
+        sell_car = "Stoi tam auto: najpierw je wyprowadź",
+        sell_there = "Jedź na parking, aby sprzedać to miejsce",
+        spots_one = "1 miejsce",
+        you = "Ty",
+        floor_of = "Poziom %d z %d",
+        none_floor = "Na tym poziomie nic nie ma",
+        buy_ask = "Kupić miejsce %d za %s?",
+        empire = "Twoje imperium", parks_n = "Parkingi: %d", parks_one = "1 parking", worth = "wartość %s",
+        owned_band = "Twoje",
+    },
+    ru = {
+        app = "Parq", mine = "Мои места", buy = "Купить", spots = "Мест: %d", spot = "Место %d", floor = "Уровень %d",
+        free = "Свободно: %d", from = "от %s", none_mine = "На тебя пока не записано ни метра бетона. Загляни в Купить.", here = "Вы здесь",
+        buy_now = "Купить", route = "Маршрут", sell = "Продать", sell_ask = "Продать за %s?", yes = "Да", no = "Нет",
+        plate = "Номер на табличке", on = "Вкл.", off = "Выкл.", car = "Машина", no_car = "Поставьте сюда машину",
+        bought = "Место %d твоё. Добро пожаловать в бетонную элиту!", sold = "Продано за %s. Бетон приходит и уходит.", no_money = "Твой счёт говорит нет.", no_pay = "Оплата сейчас невозможна",
+        route_set = "Маршрут проложен", nothing = "Здесь всё раскупили. Бетон нарасхват.", side = "%d подряд", taken = "занято",
+        yours = "ваше", for_sale = "продаётся", paying = "Оплата...", nearby = "Рядом", park = "Парковка",
+        full = "Больше мест купить нельзя",
+        garage_parks = "У вас уже места в максимальном числе парковок",
+        garage_full = "На этой парковке уже максимум мест",
+        sell_car = "Там стоит машина: сначала уберите её",
+        sell_there = "Приезжайте на парковку, чтобы продать это место",
+        spots_one = "1 место",
+        you = "Вы",
+        floor_of = "Уровень %d из %d",
+        none_floor = "На этом уровне ничего не продаётся",
+        buy_ask = "Купить место %d за %s?",
+        empire = "Твоя империя", parks_n = "Парковок: %d", parks_one = "1 парковка", worth = "стоимость %s",
+        owned_band = "Твоё",
+    },
+    ja = {
+        app = "Parq", mine = "マイ駐車枠", buy = "購入", spots = "%d枠", spot = "%d番", floor = "%d階",
+        free = "空き%d", from = "%sから", none_mine = "まだあなた名義のコンクリートはありません。「購入」を見てみよう。", here = "現在地",
+        buy_now = "購入", route = "ルート", sell = "売却", sell_ask = "%sで売却しますか？", yes = "はい", no = "いいえ",
+        plate = "看板にナンバー", on = "オン", off = "オフ", car = "車", no_car = "ここに車を停めてください",
+        bought = "%d番はあなたのもの。ようこそ、コンクリート界のエリートへ!", sold = "%sで売却。コンクリートは巡るもの。", no_money = "口座が「無理」と言っています。", no_pay = "現在支払いできません",
+        route_set = "ルートを設定しました", nothing = "ここは完売。コンクリートは大人気。", side = "%d枠並び", taken = "使用中",
+        yours = "所有", for_sale = "販売中", paying = "支払い中...", nearby = "付近", park = "立体駐車場",
+        full = "これ以上は購入できません",
+        garage_parks = "これ以上の立体駐車場では購入できません",
+        garage_full = "この立体駐車場ではこれ以上購入できません",
+        sell_car = "車が停まっています。先に出してください",
+        sell_there = "この区画を売るには立体駐車場へ行ってください",
+        spots_one = "1枠",
+        you = "現在地",
+        floor_of = "%d階 / %d",
+        none_floor = "この階に売り枠はありません",
+        buy_ask = "%d番を%sで購入しますか？",
+        empire = "あなたの帝国", parks_n = "駐車場 %d か所", parks_one = "駐車場 1 か所", worth = "価値 %s",
+        owned_band = "あなたのもの",
+    },
+    ko = {
+        app = "Parq", mine = "내 주차칸", buy = "구매", spots = "%d칸", spot = "%d번", floor = "%d층",
+        free = "빈칸 %d", from = "%s부터", none_mine = "아직 당신 명의의 콘크리트가 없어요. 구매에서 둘러보세요.", here = "현재 위치",
+        buy_now = "구매", route = "경로", sell = "판매", sell_ask = "%s에 판매할까요?", yes = "예", no = "아니요",
+        plate = "표지판 번호판", on = "켬", off = "끔", car = "차량", no_car = "여기에 차를 세우세요",
+        bought = "%d번은 이제 당신 것. 콘크리트 엘리트가 되신 걸 환영해요!", sold = "%s에 팔렸어요. 콘크리트는 돌고 돌아요.", no_money = "계좌가 안 된대요.", no_pay = "지금은 결제할 수 없습니다",
+        route_set = "경로 설정됨", nothing = "여기는 매진. 콘크리트가 인기예요.", side = "%d칸 연속", taken = "사용 중",
+        yours = "소유", for_sale = "판매 중", paying = "결제 중...", nearby = "근처", park = "주차 빌딩",
+        full = "더 이상 구매할 수 없습니다",
+        garage_parks = "더 많은 주차 빌딩에서는 구매할 수 없습니다",
+        garage_full = "이 주차 빌딩에서는 더 이상 구매할 수 없습니다",
+        sell_car = "차가 주차되어 있습니다. 먼저 빼 주세요",
+        sell_there = "이 자리를 팔려면 주차 빌딩으로 가세요",
+        spots_one = "1칸",
+        you = "나",
+        floor_of = "%d층 / %d",
+        none_floor = "이 층에는 판매 중인 칸이 없습니다",
+        buy_ask = "%d번을 %s에 구매할까요?",
+        empire = "당신의 제국", parks_n = "주차장 %d곳", parks_one = "주차장 1곳", worth = "가치 %s",
+        owned_band = "당신 것",
+    },
+    zh = {
+        app = "Parq", mine = "我的车位", buy = "购买", spots = "%d个车位", spot = "%d号", floor = "%d层",
+        free = "空%d个", from = "%s起", none_mine = "你名下还没有水泥地。去“购买”看看。", here = "你在这里",
+        buy_now = "购买", route = "路线", sell = "出售", sell_ask = "以%s出售？", yes = "是", no = "否",
+        plate = "牌子上显示车牌", on = "开", off = "关", car = "车辆", no_car = "在这里停一辆车",
+        bought = "%d号车位归你了。欢迎加入水泥精英!", sold = "以%s卖出。水泥地来来去去。", no_money = "你的账户说不行。", no_pay = "现在无法付款",
+        route_set = "已设置路线", nothing = "这里卖光了。水泥地很抢手。", side = "%d个相连", taken = "已占用",
+        yours = "你的", for_sale = "出售中", paying = "付款中...", nearby = "附近", park = "停车楼",
+        full = "车位数量已达上限",
+        garage_parks = "车位所在的停车楼数量已达上限",
+        garage_full = "此停车楼的车位数量已达上限",
+        sell_car = "那里停着一辆车：请先开走",
+        sell_there = "请前往停车楼出售此车位",
+        spots_one = "1个车位",
+        you = "你",
+        floor_of = "%d层 / 共%d层",
+        none_floor = "这一层没有出售的车位",
+        buy_ask = "购买%d号，价格%s？",
+        empire = "你的帝国", parks_n = "%d个停车场", parks_one = "1个停车场", worth = "价值%s",
+        owned_band = "归你",
+    },
+    zt = {
+        app = "Parq", mine = "我的車位", buy = "購買", spots = "%d個車位", spot = "%d號", floor = "%d樓",
+        free = "空%d個", from = "%s起", none_mine = "你名下還沒有水泥地。去「購買」看看。", here = "你在這裡",
+        buy_now = "購買", route = "路線", sell = "出售", sell_ask = "以%s出售？", yes = "是", no = "否",
+        plate = "牌子上顯示車牌", on = "開", off = "關", car = "車輛", no_car = "在這裡停一輛車",
+        bought = "%d號車位歸你了。歡迎加入水泥菁英!", sold = "以%s賣出。水泥地來來去去。", no_money = "你的帳戶說不行。", no_pay = "現在無法付款",
+        route_set = "已設定路線", nothing = "這裡賣光了。水泥地很搶手。", side = "%d個相連", taken = "已佔用",
+        yours = "你的", for_sale = "出售中", paying = "付款中...", nearby = "附近", park = "停車樓",
+        full = "車位數量已達上限",
+        garage_parks = "車位所在的停車樓數量已達上限",
+        garage_full = "此停車樓的車位數量已達上限",
+        sell_car = "那裡停著一輛車：請先開走",
+        sell_there = "請前往停車樓出售此車位",
+        spots_one = "1個車位",
+        you = "你",
+        floor_of = "%d樓 / 共%d樓",
+        none_floor = "這一層沒有出售的車位",
+        buy_ask = "購買%d號，價格%s？",
+        empire = "你的帝國", parks_n = "%d個停車場", parks_one = "1個停車場", worth = "價值%s",
+        owned_band = "歸你",
+    },
+} :: { [string]: Lang }
+
+Core.LATIN = { en = true, de = true, fr = true, es = true, it = true, pt = true, pl = true }
+
+local lang: Lang = Core.LANGS.en
+Core.language = "en"
+
+-- The game's string hash (joaat, lower case).
+function Core.joaat(s: string): number
+    local h = 0
+    for i = 1, #s do
+        h = bit32.band(h + string.byte(string.lower(string.sub(s, i, i))), 0xFFFFFFFF)
+        h = bit32.band(h + bit32.lshift(h, 10), 0xFFFFFFFF)
+        h = bit32.bxor(h, bit32.rshift(h, 6))
+    end
+    h = bit32.band(h + bit32.lshift(h, 3), 0xFFFFFFFF)
+    h = bit32.bxor(h, bit32.rshift(h, 11))
+    return bit32.band(h + bit32.lshift(h, 15), 0xFFFFFFFF)
+end
+
+-- The title reports the language as the hash of its code; older numbering (as the previous title) as a fallback.
+local GAME_LANGS = { [0] = "en", [1] = "fr", [2] = "de", [3] = "it", [4] = "es", [5] = "pt", [6] = "pl", [7] = "ru",
+    [8] = "ko", [9] = "zt", [10] = "ja", [11] = "es", [12] = "zh" }
+local LANG_HASHES: { [number]: string } = {}
+for code, ours in { en = "en", ["en-us"] = "en", ["en-gb"] = "en", de = "de", ["de-de"] = "de", fr = "fr",
+    ["fr-fr"] = "fr", ["fr-ca"] = "fr", es = "es", ["es-es"] = "es", ["es-mx"] = "es", mx = "es", it = "it",
+    ["it-it"] = "it", pt = "pt", ["pt-br"] = "pt", ["pt-pt"] = "pt", br = "pt", pl = "pl", ["pl-pl"] = "pl",
+    ru = "ru", ["ru-ru"] = "ru", ja = "ja", ["ja-jp"] = "ja", jp = "ja", ko = "ko", ["ko-kr"] = "ko", kr = "ko",
+    zh = "zh", ["zh-cn"] = "zh", ["zh-hans"] = "zh", cn = "zh", ["zh-tw"] = "zt", ["zh-hant"] = "zt", tw = "zt",
+    ["zh-hk"] = "zt" } do
+    LANG_HASHES[Core.joaat(code)] = ours
+end
+function Core.language_from_game(n: unknown): string
+    if type(n) ~= "number" then
+        return "en"
+    end
+    return LANG_HASHES[n % 4294967296] or GAME_LANGS[n] or "en"
+end
+
+function Core.set_language(code: string): string
+    local l = Core.LANGS[code]
+    if l == nil then
+        code, l = "en", Core.LANGS.en
+    end
+    lang = l
+    Core.language = code
+    return code
+end
+
+function Core.tr(key: string, ...: any): string
+    local f = lang[key] or Core.LANGS.en[key] or key
+    if select("#", ...) == 0 then
+        return f
+    end
+    return string.format(f, ...)
+end
+
+-- The agent's voice (vise_parq_words): the line of `list` for `n` (any whole number), in the language shown.
+function Core.words(list: string, n: number): string
+    local l = Words[Core.language] or Words.en
+    local t = (l :: any)[list] or (Words.en :: any)[list]
+    if t == nil or #t == 0 then
+        return ""
+    end
+    return t[(math.floor(n) % #t) + 1]
+end
+Core.WORDS = Words
+
+-- A bay's own line: the same every time, for its key.
+function Core.pitch(key: string): string
+    return Core.words("pitch", Core.joaat("parq:" .. key))
+end
+
+-- ------------------------------------------------------------------ lists
+
+function Core.move(count: number, sel: number, delta: number): number
+    if count <= 0 then
+        return 1
+    end
+    return (sel - 1 + delta) % count + 1
+end
+
+function Core.scroll_for(sel: number, scroll: number, visible: number, count: number): number
+    if sel <= scroll then
+        scroll = sel - 1
+    elseif sel > scroll + visible then
+        scroll = sel - visible
+    end
+    return math.clamp(scroll, 0, math.max(0, count - visible))
+end
+
+return Core

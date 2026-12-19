@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="52" viewBox="0 0 168 52">
+  <rect x="1" y="1" width="166" height="50" rx="12" fill="#14161b" stroke="#ff8a3d" stroke-width="2"/>
+  <g transform="translate(16 14)" fill="#ff8a3d"><path d="M12 2L1 22h22z" fill="none" stroke="#ff8a3d" stroke-width="2.4" stroke-linejoin="round"/><path d="M12 9v6M12 18v.5" stroke="#ff8a3d" stroke-width="2.6" stroke-linecap="round"/></g>
+  <text x="52" y="21" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#9aa0aa" letter-spacing="0.6">STATUS</text>
+  <text x="52" y="39" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">Alpha test</text>
+</svg>

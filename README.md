@@ -124,6 +124,8 @@
 
 Parq needs no other mod. With ViceGarage, use ViceGarage **0.3.1 or newer** (see the note at the top).
 
+Alongside [PandaMart](https://github.com/Leering/PandaMart) (v7): PandaMart sells the game's own garages and keeps its hangar and homes in files of its own, so it uses none of the tables or game functions Parq changes. Parq's garages just do not show in PandaMart's own garage list.
+
 ## Install
 
 The game must be closed: while it runs, the files are locked.

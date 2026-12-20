@@ -64,12 +64,17 @@
     <tr>
       <td align="center" width="33%"><img src="assets/screenshots/phone-apps.webp" alt="Parq on the phone's app screen" width="260" /><br /><sub><b>Its own app</b> on your phone</sub></td>
       <td align="center" width="33%"><img src="assets/screenshots/splash.webp" alt="Parq's start screen" width="260" /><br /><sub><b>Start screen</b> with an animated barrier</sub></td>
-      <td align="center" width="33%"><img src="assets/screenshots/floor-plan.webp" alt="A car park's floor plan with bays for sale and yours" width="260" /><br /><sub><b>Floor plan</b> per level: for sale, yours, taken, you</sub></td>
+      <td align="center" width="33%"><img src="assets/screenshots/floor-plan.webp" alt="A car park's floor plan with bays for sale and yours, each with its kind of offer" width="260" /><br /><sub><b>Floor plan</b> per level, with permanent, changing and special offers</sub></td>
     </tr>
     <tr>
       <td align="center"><img src="assets/screenshots/buy.webp" alt="Buying a spot" width="260" /><br /><sub><b>Buy a spot</b> with game money</sub></td>
       <td align="center"><img src="assets/screenshots/my-spots.webp" alt="My spots: your empire with each car and plate" width="260" /><br /><sub><b>My spots</b>: your empire, cars and plates</sub></td>
       <td align="center"><img src="assets/screenshots/sign.webp" alt="The reserved sign at your spot with your car's plate" width="260" /><br /><sub><b>Reserved sign</b> with your car's own plate</sub></td>
+    </tr>
+    <tr>
+      <td align="center"><img src="assets/screenshots/notification.png" alt="The game's notification card with a message from Parq" width="260" /><br /><sub><b>Notification card</b> for a new message</sub></td>
+      <td align="center"><img src="assets/screenshots/messages.webp" alt="Parq as a conversation in the phone's Messages app" width="260" /><br /><sub><b>Parq in Messages</b>, between your contacts</sub></td>
+      <td align="center"><img src="assets/screenshots/message-pins.webp" alt="Parq's messages, each with the car park's map pin" width="260" /><br /><sub><b>Map pin</b> of the car park in every message</sub></td>
     </tr>
   </table>
 </div>

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.9-alpha
+
+- **Messages from Parq in the phone:** the new plugin `vise-parq-sms` 0.2.6 puts Parq into the phone's Messages app as its own conversation (picture, messages, a dot while unread). A new message shows the game's own notification card at the bottom right, with Parq's name, picture and text. It works in every save, without a message of the game before. Each message carries the game's own map pin of its car park: select it to set your waypoint, as in the game's messages. Once the offer is over, the pin says "Map Pin Expired". While a special offer is on, its car park has a Parq blip on the map. Opening the chat marks the messages read and sets no route by itself. Nothing of it goes into the save.
+- **Together with ViceGarage:** Parq works together with ViceGarage 0.3.1 or newer, which lets Parq's garages go first and adds its lots to the same tables of the game. Older versions of ViceGarage could make the game drop the cars kept in its garages from your save: update it.
+- **No bay twice:** `vise-parq-garage` 0.3.3 reads which parking spots other mods' garages use (ViceGarage's lots, and any other garage mod that adds places to the game), and Parq does not sell a bay on such a spot.
+- **The bay's message goes away:** the line at the bottom of the screen in a bay for sale (`Spot 3 · For sale $20,500 · Parq`) is taken away when you leave the bay and after its time. Before, the game kept it as the current objective: it came back with the HUD button and stood on the map.
+- "For sale" with a capital in that line.
+- **Every story save its own bays for sale:** up to 0.3.8 nearly every save got the same 248 bays for sale (with the big seeds of real saves, the random numbers lost their precision and always started the same). Now the seed counts. Saves made with Parq get a new offer once; the bays you own stay yours.
+- **Three kinds of offers, picked from a pool:** the seed lays out a pool of bays per save, and each group in it has a kind, shown in the list:
+  - **Permanent offer:** for sale all the time, about 115 bays in about 40 car parks.
+  - **Changing offer:** each group comes for 2 to 6 in-game days at a time and comes back after 6 to 14, on its own; about 55 are there on a day.
+  - **Special offer:** whole sections of 5-6 bays side by side and part of the dearest car parks. One at a time, for 3 to 7 in-game days, the next one 1 to 4 days later, at random. Parq sends you a message when one starts and on its last day, and the car park says "Special offer" in Buy.
+  Everything follows from the save's seed and the game's date: random, but the same for a save every time, and nothing to wait for in real time (an in-game day is about 2 hours of play).
+
 ## 0.3.8-alpha
 
 - **Signs the right way round:** a row standing in one line with another row (beside it, not behind it) no longer decides which side is the back. Before, the sign of such rows could face the wall; 340 rows in all car parks were affected, among them a bay at Saltmarsh Parking Deck.

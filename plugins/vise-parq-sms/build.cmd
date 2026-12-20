@@ -1,0 +1,27 @@
+@echo off
+rem Builds build\vise-parq-sms.asi with MSVC, without CMake.
+rem Needs Visual Studio 2022 (any edition) with "Desktop development with C++".
+setlocal
+cd /d "%~dp0"
+
+where cl >nul 2>nul
+if not errorlevel 1 goto build
+for %%e in (Community Professional Enterprise BuildTools) do (
+    if exist "%ProgramFiles%\Microsoft Visual Studio\2022\%%e\VC\Auxiliary\Build\vcvars64.bat" (
+        call "%ProgramFiles%\Microsoft Visual Studio\2022\%%e\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
+        goto build
+    )
+)
+echo Visual Studio 2022 with C++ tools not found.
+exit /b 1
+
+:build
+if not exist build mkdir build
+cl /nologo /std:c++20 /O2 /MT /EHsc /W4 /permissive- /utf-8 /LD ^
+   /I ..\..\third_party\vise-sdk\include ^
+   src\plugin.cpp ^
+   /Fo"build\\" /Fe"build\vise-parq-sms.asi" ^
+   /link /NOLOGO
+if errorlevel 1 exit /b 1
+echo.
+echo Done: build\vise-parq-sms.asi  (goes into the runner's plugins\ folder)

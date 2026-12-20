@@ -7,7 +7,7 @@
 local Core = require("vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.3.8"
+local VERSION = "0.3.9"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -204,8 +204,15 @@ local slot: string? = nil -- "save" (story save) or "storage"
 local gen: number? = nil
 local dirty = false
 local save_timer = 0.0
-local offers_cache: { [number]: { [string]: boolean } } = {}
+local offers_cache: { [number]: { [string]: string } } = {}
+-- the game's day (Core.day_number) the offers are for; nil until read after a load. `messages`: Parq's messages to
+-- the phone (vise-parq-sms), set further down
+local today = { day = nil :: number?, messages = function() end, pin_style = function(): number
+    return 0xD5287ECC
+end } -- pin_style: Parq's own blip style for the messages' map pins, once the map part below has made it
 local world_reset: () -> () = function() end
+-- car slots of other mods' garages (ViceGarage and the like), from the garage plugin: bays there are not for sale
+local foreign = { text = "", slots = {} :: { { number } } }
 local car_in_bay: (Core.Bay) -> boolean = function(_) return false end
 local car_at: (Core.Bay) -> string? = function(_) return nil end
 local sell_block: (Core.Bay) -> string? = function(_) return nil end
@@ -217,10 +224,23 @@ local function refresh()
     warm_reset()
 end
 
-local function offers(p: number): { [string]: boolean }
+local function offers(p: number): { [string]: string }
     local o = offers_cache[p]
     if o == nil then
-        o = Core.offers(p, sv.seed, owned)
+        o = Core.offers(p, sv.seed, owned, today.day)
+        if #foreign.slots > 0 then
+            for k in o do
+                local b = Core.bay(k)
+                if b then
+                    for _, f in foreign.slots do
+                        if math.abs(f[1] - b.x) < 3 and math.abs(f[2] - b.y) < 3 and math.abs(f[3] - b.z) < 2.5 then
+                            o[k] = nil
+                            break
+                        end
+                    end
+                end
+            end
+        end
         offers_cache[p] = o
     end
     return o
@@ -293,6 +313,7 @@ local function slot_step()
         return
     end
     slot, gen = "save", g
+    today.day = nil -- another save: its day is read again, without messages for what is on already
     sv = Core.decode_save(payload, g * 7919 + math.floor(clock * 1000))
     if payload == nil then
         dirty = true -- a new save: its seed is kept from now on
@@ -368,10 +389,22 @@ end
 
 -- ------------------------------------------------------------------ messages
 
-local function objective(text: string)
+-- The game keeps the line as the current objective after it fades (the HUD button and the map show it again), so
+-- Parq takes its own line away again: after its time, and the bay's line when you leave the bay.
+local objective_on = { id = 0, until_t = 0.0, bay = false, clear = function() end }
+local function objective(text: string, bay: boolean?)
     local ok, id = call("VISE::_SHOW_OBJECTIVE", "buf,i32->u32", tbuf(text), 5000)
-    if not ok or id == 0 then
+    if not ok or type(id) ~= "number" or id == 0 then
         log("message not shown: " .. text)
+        objective_on.id = 0
+        return
+    end
+    objective_on.id, objective_on.until_t, objective_on.bay = id, clock + 5.5, bay == true
+end
+objective_on.clear = function()
+    if objective_on.id ~= 0 then
+        call("VISE::_CLEAR_OBJECTIVE", "u32->b", objective_on.id)
+        objective_on.id = 0
     end
 end
 
@@ -1312,8 +1345,20 @@ do
     local ev = events()
     if ev then
         pcall(ev.on, "vise-parq:garage", function(p: any)
-            if type(p) == "table" then
-                log("the game's garages: listed " .. tostring(p.ready) .. ", owned " .. tostring(p.owned))
+            if type(p) ~= "table" then
+                return
+            end
+            log("the game's garages: listed " .. tostring(p.ready) .. ", owned " .. tostring(p.owned))
+            -- another mod's garages: their car slots are not for sale here
+            local text = if type(p.taken) == "string" then p.taken else ""
+            if text ~= foreign.text then
+                local list: { { number } } = {}
+                for x, y, z in string.gmatch(text, "([%-%d%.]+),([%-%d%.]+),([%-%d%.]+);") do
+                    table.insert(list, { tonumber(x) :: number, tonumber(y) :: number, tonumber(z) :: number })
+                end
+                foreign.text, foreign.slots = text, list
+                refresh()
+                log("car slots of other mods' garages: " .. #list)
             end
         end)
     end
@@ -1396,15 +1441,49 @@ local function world_step(ped: string)
             drop_shown(s)
         end
     end
+    -- the game's day: changing and special offers follow it; a special offer that starts or has its last day while
+    -- you play gets a message from Parq (first day, one in the middle, last day)
+    local okd, dd = call("CLOCK::GET_CLOCK_DAY_OF_MONTH", "->i32")
+    local okm, mm = call("CLOCK::GET_CLOCK_MONTH", "->i32")
+    local oky, yy = call("CLOCK::GET_CLOCK_YEAR", "->i32")
+    if okd and okm and oky and type(dd) == "number" and type(mm) == "number" and type(yy) == "number" and yy > 2000 then
+        local day = Core.day_number(yy, mm, dd)
+        if day ~= today.day then
+            local before = today.day
+            today.day = day
+            table.clear(offers_cache)
+            for id, e in Core.specials(sv.seed, day) do
+                local what = Core.special_message(e, day)
+                if what and before ~= nil then
+                    log(string.format("special offer %s (%s, day %d to %d): a message from Parq", id, what, e.start, e.last))
+                end
+            end
+            if before == nil then
+                local n = 0
+                for _ in Core.specials(sv.seed, day) do
+                    n += 1
+                end
+                log(string.format("game day %d (%d-%02d-%02d): %d special offer(s) on", day, yy, mm + 1, dd, n))
+            end
+        end
+    end
+    today.messages()
     -- where you are: a bay for sale, a car park
     local b = Core.bay_at(x, y, z, 0.3)
     local k = if b and offers(b.park)[b.key] then b.key else nil
     if k ~= in_bay then
         in_bay, in_bay_since = k, clock
+        if objective_on.bay then
+            objective_on.clear()
+        end
         if k and not app_open then
             local bb = b :: Core.Bay
-            objective(Core.tr("spot", bb.no) .. "  ·  " .. Core.tr("for_sale") .. "  " .. Core.format_price(Core.price(bb, buyable(bb.park))) .. "  ·  " .. Core.tr("app"))
+            local kind = offers(bb.park)[bb.key]
+            local label = if kind == "always" then Core.cap(Core.tr("for_sale")) else Core.tr("kind_" .. kind)
+            objective(Core.tr("spot", bb.no) .. "  ·  " .. label .. "  " .. Core.format_price(Core.price(bb, buyable(bb.park))) .. "  ·  " .. Core.tr("app"), true)
         end
+    elseif objective_on.id ~= 0 and clock > objective_on.until_t then
+        objective_on.clear()
     end
     local np, nd = Core.nearest_park(x, y)
     in_park = if np and nd < 70 then np else nil
@@ -1465,9 +1544,144 @@ local function route_step(ped: string)
     end
 end
 
+-- ------------------------------------------------------------------ messages
+-- Parq's text messages, in the phone's Messages app through vise-parq-sms: the plugin shows what this sends (VISE
+-- text keys) and says when its chat was opened. The messages follow from the special offers (Core.sms_list); the
+-- save keeps only how far they were read and where Parq's conversation sits. Each message carries the game's map pin
+-- of its car park while the offer is on (a blip of ours, which the pin points to: you select it in the chat as any
+-- pin of the game's messages), and the game's "Map Pin Expired" after.
+
+do
+    local SMS_NAME = vise.joaat("parq_sms_contact_name")
+    local sms_keys: { [string]: number } = {}
+    local sms_sent_at = -100.0
+    local sms_day: number? = nil -- the day sent last: a new day is sent at once
+    local sms_named = false
+    local sms_pins: { [string]: number } = {} -- special offer id -> the blip its map pin points to
+
+    -- the pin's blip: at a bay of the offer that is still for sale
+    local function sms_pin(id: string, e: any): number
+        local have = sms_pins[id]
+        if have then
+            return have
+        end
+        local at: Core.Bay? = nil
+        for _, k in e.group.keys do
+            local b = Core.bay(k)
+            if b and not owned[k] then
+                at = b
+                break
+            end
+        end
+        at = at or Core.bay(e.group.keys[1])
+        if at == nil then
+            return 0
+        end
+        local ok, h = call("MAP::BLIP_ADD_FOR_COORDS", "u32,v3->i32", today.pin_style(), at.x, at.y, at.z + 0.1)
+        if ok and type(h) == "number" and h ~= 0 then
+            sms_pins[id] = h
+            return h
+        end
+        log_once("smspin", "the map pin's blip was not made (" .. tostring(h) .. ")")
+        return 0
+    end
+
+    -- pins of offers that are over go (their messages show "Map Pin Expired")
+    local function sms_pins_drop(on: { [string]: any })
+        for id, h in sms_pins do
+            if not on[id] then
+                local b = buffer.create(4)
+                buffer.writei32(b, 0, h)
+                local ok = call("MAP::REMOVE_BLIP", "buf->", b)
+                if ok and buffer.readi32(b, 0) == 0 then
+                    sms_pins[id] = nil
+                end
+            end
+        end
+    end
+
+    local function sms_key(text: string): number
+        local k = sms_keys[text]
+        if k == nil then
+            local ok, v = pcall((vise.gameui :: any).text_key, text)
+            k = if ok and type(v) == "number" then v else 0
+            sms_keys[text] = k
+        end
+        return k :: number
+    end
+
+    local function sms_text(m: any): string
+        if m.what == "start" then
+            return Core.tr("sms_start", park_name(m.park), if m.free == 1 then Core.tr("spots_one") else Core.tr("spots", m.free))
+        end
+        return Core.tr("sms_" .. m.what, park_name(m.park))
+    end
+
+    today.messages = function()
+        if slot == nil or today.day == nil or (clock - sms_sent_at < 2 and today.day == sms_day) then
+            return
+        end
+        sms_sent_at, sms_day = clock, today.day
+        if not sms_named then
+            local ok, set = pcall((vise.gameui :: any).text_set, SMS_NAME, "Parq")
+            sms_named = ok and set == true
+        end
+        local list = Core.sms_list(sv.seed, today.day :: number, owned)
+        local p: { [string]: any } = { name = SMS_NAME, n = #list, stamp = 0, preview = 0, unread = false,
+            anchor = sv.sms.anchor, anchor_stamp = sv.sms.astamp }
+        local on = Core.specials(sv.seed, today.day :: number)
+        sms_pins_drop(on)
+        for i, m in list do
+            p["m" .. i] = sms_key(sms_text(m))
+            local e = on[m.id]
+            if e then
+                p["p" .. i] = sms_pin(m.id, e)
+                p["l" .. i] = sms_key(park_name(m.park))
+            else
+                p["x" .. i] = 1
+            end
+        end
+        if list[1] then
+            p.stamp, p.preview, p.unread = list[1].stamp, p.m1, list[1].stamp > sv.sms.read
+        end
+        emit("vise-parq:sms", p)
+    end
+
+    -- Opened: the messages are read. The way there is the pin in the message, as in the game's own.
+    local function sms_opened()
+        local day = today.day
+        if day == nil then
+            return
+        end
+        local list = Core.sms_list(sv.seed, day, owned)
+        if list[1] and list[1].stamp > sv.sms.read then
+            sv.sms.read = list[1].stamp
+            dirty = true
+        end
+        sms_sent_at = -100
+    end
+
+    local ev = events()
+    if ev then
+        pcall(ev.on, "vise-parq:sms-state", function(p: any)
+            if type(p) ~= "table" then
+                return
+            end
+            local a, st = tonumber(p.anchor), tonumber(p.stamp)
+            if a and st and (sv.sms.anchor ~= a or sv.sms.astamp ~= st) then
+                sv.sms.anchor, sv.sms.astamp = a, st
+                dirty = true
+            end
+            if p.opened == true then
+                sms_opened()
+            end
+        end)
+    end
+end
+
 -- ------------------------------------------------------------------ the app: pages
 
-type Row = { kind: string, key: string?, park: number?, text: string?, detail: string?, danger: boolean? }
+type Row = { kind: string, key: string?, park: number?, text: string?, detail: string?, danger: boolean?, badge: string? }
 local app = {
     view = "mine", -- mine, near, park, bay, sell
     tab = "mine",
@@ -1488,10 +1702,11 @@ local app = {
     sub_at = -10.0, -- what is under a page's fixed head changed then (another tab, another level), from that side
     sub_dir = 1,
     tab_x = -1.0, -- the tab line's place, gliding
+    frame_dt = 0.0, -- the last frame's time, for the gliding parts
     bal = -1.0, -- the money as shown, counting to the account
 }
 local rows: { Row } = {}
-local summary: { [number]: { free: number, mine: number, from: number } } = {}
+local summary: { [number]: { free: number, mine: number, from: number, special: boolean } } = {}
 local summary_at, summary_n = -1e9, -1
 
 local function park_offer_list(p: number): { Core.Bay }
@@ -1533,19 +1748,21 @@ local function build_rows()
                 end
             end
             for p in Core.PARKS do
-                local free, cheapest = 0, math.huge
+                local free, cheapest, special = 0, math.huge, false
                 local buy = buyable(p)
-                for k in offers(p) do
+                for k, kind in offers(p) do
                     free += 1
+                    special = special or kind == "limited"
                     cheapest = math.min(cheapest, Core.price(Core.bay(k) :: Core.Bay, buy))
                 end
-                summary[p] = { free = free, mine = mine[p] or 0, from = cheapest }
+                summary[p] = { free = free, mine = mine[p] or 0, from = cheapest, special = special }
             end
         end
         for p, park in Core.PARKS do
             local e = summary[p]
             if e and (e.free > 0 or e.mine > 0) then
-                table.insert(list, { p = p, d = Core.dist2d(x, y, park.x, park.y), free = e.free, mine = e.mine, from = e.from })
+                table.insert(list, { p = p, d = Core.dist2d(x, y, park.x, park.y), free = e.free, mine = e.mine, from = e.from,
+                    special = e.special })
             end
         end
         table.sort(list, function(a, b)
@@ -1557,6 +1774,9 @@ local function build_rows()
                 table.insert(parts, e.mine .. " " .. Core.tr("yours"))
             end
             table.insert(parts, Core.tr("free", e.free))
+            if e.special then
+                table.insert(parts, Core.tr("kind_limited"))
+            end
             table.insert(rows, { kind = "park", park = e.p, text = park_name(e.p), detail = table.concat(parts, "  ·  "),
                 danger = false, key = if e.free > 0 then Core.tr("from", Core.format_price(e.from)) else nil })
         end
@@ -1573,7 +1793,7 @@ local function build_rows()
             local run = Core.run_length(b, o)
             table.insert(rows, { kind = "offer", key = b.key,
                 text = Core.tr("spot", b.no) .. (if run >= 2 then "  ·  " .. Core.tr("side", run) else ""),
-                detail = Core.format_price(Core.price(b, buy)) })
+                detail = Core.format_price(Core.price(b, buy)), badge = o[b.key] })
         end
         if #list == 0 then
             table.insert(rows, { kind = "head", text = Core.tr("none_floor") })
@@ -2166,7 +2386,7 @@ local C = {
     dark = { 30, 26, 18, 1 },
     barrier = { 232, 62, 62, 1 },
 }
-local frame_dt = 0.0
+
 local function ease(k: number): number
     k = math.clamp(k, 0, 1)
     return 1 - (1 - k) ^ 3
@@ -2317,7 +2537,7 @@ local function draw_plan(p: number, floor: number, chosen: string?, X: number, Y
     end
     for _, b in Core.bays(p) do
         if b.floor == floor then
-            local mine, sale = owned[b.key] ~= nil, o[b.key] == true
+            local mine, sale = owned[b.key] ~= nil, o[b.key] ~= nil
             if each or mine or sale then
                 local sx, sy = scr(b.x, b.y)
                 local w, h = b.w * 2 * k * 0.8, b.d * 2 * k * 0.86
@@ -2443,6 +2663,16 @@ local function draw_row(r: Row, x: number, y: number, w: number, h: number, s: n
             rw = T(r.detail, x + w - 22 * s, mid - 14 * s, { size = 26 * s, face = "bold",
                 color = if r.danger then C.red else C.blue, align = "right" }) or 0
         end
+        if r.badge then -- the kind of offer: a small pill left of the price
+            local label = Core.tr("kind_" .. r.badge)
+            local bw = Draw.measure(plain(label), 17 * s, "bold") + 22 * s
+            local bx = x + w - 22 * s - rw - 14 * s - bw
+            local fill = if r.badge == "limited" then C.blue elseif r.badge == "rotating" then C.line else C.card_hi
+            Draw.round_rect(bx, mid - 15 * s, bw, 30 * s, 15 * s, fill)
+            T(label, bx + bw / 2, mid - 10 * s, { size = 17 * s, face = "bold", align = "center",
+                color = if r.badge == "limited" then C.dark else C.muted })
+            rw += bw + 14 * s
+        end
         T(r.text or "", tx, mid - 15 * s, { size = 28 * s, face = "bold", color = if r.danger then C.red else C.ink,
             max_width = x + w - tx - 30 * s - rw })
     end
@@ -2493,7 +2723,7 @@ local function draw_list(X: number, Y: number, W: number, bottom: number, s: num
         if app.hl_view ~= app.view or app.hl_y < 0 or clock - app.trans_at < 0.25 or clock - app.sub_at < 0.22 then
             app.hl_y = sel_y
         else
-            app.hl_y += (sel_y - app.hl_y) * math.min(1, frame_dt * 16)
+            app.hl_y += (sel_y - app.hl_y) * math.min(1, app.frame_dt * 16)
         end
         app.hl_view = app.view
         ring(x - 4 * s, app.hl_y - 4 * s, w + 8 * s, hgt(app.sel) - GAP * s + 8 * s, C.ring)
@@ -2539,7 +2769,7 @@ local function draw_tabs(X: number, Y: number, W: number, s: number): number
     if app.tab_x < 0 or clock - app.opened_at < 0.1 then
         app.tab_x = target
     else
-        app.tab_x += (target - app.tab_x) * math.min(1, frame_dt * 14)
+        app.tab_x += (target - app.tab_x) * math.min(1, app.frame_dt * 14)
     end
     Draw.rect(app.tab_x, Y + 40 * s, tw * 0.4, 4 * s, C.blue)
     Draw.rect(X + 30 * s, Y + 44 * s, W - 60 * s, math.max(1, 1.5 * s), C.line)
@@ -2554,7 +2784,7 @@ local function shown_money(): number?
     if app.bal < 0 then
         app.bal = account
     end
-    app.bal += (account - app.bal) * math.min(1, frame_dt * 5)
+    app.bal += (account - app.bal) * math.min(1, app.frame_dt * 5)
     if math.abs(account - app.bal) < 1 then
         app.bal = account
     end
@@ -2786,15 +3016,14 @@ end
 -- The bays for sale near you (same floor) carry a blip of the game's own: the game draws its marker in the world
 -- (about 3-25 m, the parked-vehicle style) and on the radar, so it stands still where the bay is.
 local marker_list: { Core.Bay } = {}
-local BLIP_PARENT = 0xD5287ECC -- BLIP_STYLE_PERSONAL_VEHICLE
+-- the parent style of ours: BLIP_STYLE_PERSONAL_VEHICLE (0xD5287ECC)
 -- two pictures: grey = for sale, teal = yours
 local blip_kinds = {
     sale = { image = "lib/vise_parq_blip_sale.png", style = nil :: number?, sprite = nil :: number?, tried = false },
     mine = { image = "lib/vise_parq_blip_mine.png", style = nil :: number?, sprite = nil :: number?, tried = false },
 }
 local bay_blips: { [string]: { id: number, kind: string } } = {} -- bay key -> its blip
-local map_row: number? = nil -- the pause map's filter row "Parq" both kinds are listed under
-local map_row_tried = false
+local map_state = { row = nil :: number?, tried = false } -- the pause map's filter row "Parq" both kinds are listed under
 local blips_dead: { { id: number, tries: number } } = {}
 
 local function blip_style(kind: string): number
@@ -2802,11 +3031,11 @@ local function blip_style(kind: string): number
     if not k.tried then
         k.tried = true
         local map = if type(vise.gameui) == "table" then (vise.gameui :: any).map else nil
-        if not map_row_tried and type(map) == "table" and type(map.row_add) == "function" then
-            map_row_tried = true
+        if not map_state.tried and type(map) == "table" and type(map.row_add) == "function" then
+            map_state.tried = true
             local okr, row, whyr = pcall(map.row_add, "Parq", { label = "Parq", image = "lib/vise_parq_map.png", glyph = true })
             if okr and type(row) == "number" and row ~= 0 then
-                map_row = row
+                map_state.row = row
             else
                 log("map row not made (" .. tostring(if okr then whyr else row) .. ")")
             end
@@ -2815,7 +3044,7 @@ local function blip_style(kind: string): number
             local ok, sp, why = pcall(map.sprite_add, "parq_" .. kind, { image = k.image, shape = k.image, rim = 0, fit = "contain", ground = 0x0C0C0E }) -- its own outline: no plate behind it
             if ok and type(sp) == "number" and sp ~= 0 then
                 k.sprite = sp
-                local ok2, st, why2 = pcall(map.style_add, "parq_bay_" .. kind, { parent = BLIP_PARENT, sprite = sp, category = map_row })
+                local ok2, st, why2 = pcall(map.style_add, "parq_bay_" .. kind, { parent = 0xD5287ECC, sprite = sp, category = map_state.row })
                 if ok2 and type(st) == "number" and st ~= 0 then
                     k.style = st
                 else
@@ -2826,7 +3055,10 @@ local function blip_style(kind: string): number
             end
         end
     end
-    return k.style or BLIP_PARENT
+    return k.style or 0xD5287ECC
+end
+today.pin_style = function(): number
+    return blip_style("sale")
 end
 
 local function blip_drop(id: number)
@@ -2922,7 +3154,7 @@ local function draw_step(dt: number)
     if not app_open and (Draw :: any).state.backend ~= nil then
         return
     end
-    frame_dt = dt
+    app.frame_dt = dt
     Draw.begin_frame(dt)
     local sw, sh = screen_size()
     Draw.set_screen(sw, sh)
@@ -2948,12 +3180,11 @@ end
 
 -- ------------------------------------------------------------------ tick
 
-local shown_turn = 0
+local turns = { shown = 0, rebuild = 0.0 } -- which sign is worked on this tick; when the open page is built again
 local warm_at = 1
 warm_reset = function()
     warm_at = 1
 end
-local rebuild_timer = 0.0
 vise.on_tick(function(dt: number)
     if type(dt) ~= "number" or dt ~= dt or dt < 0 then
         return
@@ -2993,14 +3224,14 @@ vise.on_tick(function(dt: number)
         table.insert(keys, k)
     end
     if #keys > 0 then
-        shown_turn = shown_turn % #keys + 1
-        shown_step(shown[keys[shown_turn]])
+        turns.shown = turns.shown % #keys + 1
+        shown_step(shown[keys[turns.shown]])
     end
     -- the open page follows what changed (money, a car parked)
     if app_open then
-        rebuild_timer -= dt
-        if rebuild_timer <= 0 then
-            rebuild_timer = 1
+        turns.rebuild -= dt
+        if turns.rebuild <= 0 then
+            turns.rebuild = 1
             build_rows()
             fix_sel()
         end
@@ -3032,8 +3263,8 @@ vise.on_unload(function(reason: string)
                     pcall(map.sprite_remove, k.sprite)
                 end
             end
-            if map_row then
-                pcall(map.row_remove, map_row)
+            if map_state.row then
+                pcall(map.row_remove, map_state.row)
             end
         end
         world_reset()

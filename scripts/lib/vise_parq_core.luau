@@ -133,9 +133,17 @@ end
 
 -- ------------------------------------------------------------------ which bays are for sale
 
+-- x * m + a, cut to 32 bits, exact: the product is worked out in 16-bit halves. (x * m as one number can pass 2^53,
+-- where its low 32 bits are all 0: up to 0.3.8 that gave nearly every story save the same bays for sale.)
+local function mix32(x: number, m: number, a: number): number
+    x = math.floor(x) % 4294967296
+    local xl, xh, ml, mh = x % 65536, x // 65536, m % 65536, m // 65536
+    return ((xh * ml + xl * mh) % 65536 * 65536 + xl * ml + a) % 4294967296
+end
+
 -- A small random number source with its own seed (the same seed gives the same bays every time).
 local function rng(seed: number): () -> number
-    local s = bit32.band(seed * 2654435761 + 0x9E3779B9, 0xFFFFFFFF)
+    local s = mix32(seed, 2654435761, 0x9E3779B9)
     if s == 0 then
         s = 0x1234567
     end
@@ -153,15 +161,41 @@ end
 local FLOOR_CHANCE = { 0.28, 0.36, 0.44, 0.52, 0.60 }
 local SECTION_CHANCE = { 0, 0, 0.08, 0.30, 0.45 }
 
--- The bays of a car park that are for sale (key -> true). `seed` changes the whole offer (the save keeps it);
--- `owned` are bays the player has: never offered. Some floors have none, some 1, 2 or 3 side by side, dear car
--- parks also whole sections.
-function Core.offers(p: number, seed: number, owned: { [string]: any }?): { [string]: boolean }
+-- The story save's seed lays out a pool of bays per car park once; each group of bays in it gets a kind:
+--   always   a permanent offer: for sale all the time
+--   rotating a changing offer: each group comes and goes on its own, a few in-game days at a time
+--   limited  a special offer: sections of 5-6 side by side and part of the dearest car parks. One at a time, for 3
+--            to 7 in-game days, the next 1 to 4 days after; Parq sends a message when one starts and on its last day
+-- Everything follows from the seed and the game's date, at random but the same for a save every time. The kind is
+-- rolled on its own (per car park, floor and group), so changing the shares never moves the pool itself.
+Core.KINDS = { "always", "limited", "rotating" }
+local ALWAYS_SHARE = 0.45 -- of the groups that are not limited
+local LIMITED_DEAR = 0.50 -- of the groups in the dearest tier that are not sections
+local LIMITED_GAP = { 1, 4 } -- in-game days between one special offer and the next
+local LIMITED_DAYS = { 3, 7 } -- how long one runs
+local ROTATING_ON = { 2, 6 } -- a changing offer is there this many days
+local ROTATING_CYCLE = { 6, 14 } -- and comes again after this many (its own, fixed), with a new length each time
+
+local function kind_of(p: number, f: number, g: number, seed: number, size: number, tier: number): string
+    local roll = rng(mix32(p * 131 + f * 17 + g, 0x85EBCA6B, mix32(seed, 0xC2B2AE35, 0x27D4EB2F)))()
+    if size >= 5 or (tier == 5 and roll < LIMITED_DEAR) then
+        return "limited"
+    end
+    roll = (if tier == 5 then (roll - LIMITED_DEAR) / (1 - LIMITED_DEAR) else roll)
+    return if roll < ALWAYS_SHARE then "always" else "rotating"
+end
+
+export type Group = { id: string, park: number, floor: number, kind: string, keys: { string } }
+
+-- The pool of a car park as its groups. `seed` changes the whole pool (the save keeps it). Some floors have none,
+-- some 1, 2 or 3 side by side (sometimes two such groups), dear car parks also whole sections.
+function Core.pool_groups(p: number, seed: number): { Group }
     local park = Parks[p]
-    local out: { [string]: boolean } = {}
+    local out: { Group } = {}
     if not park then
         return out
     end
+    local taken: { [string]: boolean } = {}
     local rand = rng(p * 7919 + seed * 104729)
     local tier = park.tier
     for f = 1, park.floors do
@@ -176,7 +210,7 @@ function Core.offers(p: number, seed: number, owned: { [string]: any }?): { [str
             if rand() < 0.25 then
                 groups = 2
             end
-            for _ = 1, groups do
+            for g = 1, groups do
                 local roll = rand()
                 local size
                 if rand() < SECTION_CHANCE[tier] then
@@ -204,16 +238,200 @@ function Core.offers(p: number, seed: number, owned: { [string]: any }?): { [str
                     local r = fits[1 + math.floor(rand() * #fits)]
                     local n = park.rows[r][7]
                     local start = 1 + math.floor(rand() * (n - size + 1))
+                    local grp: Group = { id = p .. ":" .. f .. ":" .. g, park = p, floor = f,
+                        kind = kind_of(p, f, g, seed, size, tier), keys = {} }
                     for i = start, start + size - 1 do
-                        out[p .. ":" .. r .. ":" .. i] = true
+                        local k = p .. ":" .. r .. ":" .. i
+                        if not taken[k] then -- a second group on the same bays keeps only the rest
+                            taken[k] = true
+                            table.insert(grp.keys, k)
+                        end
+                    end
+                    if #grp.keys > 0 then
+                        table.insert(out, grp)
                     end
                 end
             end
         end
     end
-    if owned then
-        for k in owned do
-            out[k] = nil
+    return out
+end
+
+-- The pool of a car park: bay key -> its kind.
+function Core.pool(p: number, seed: number): { [string]: string }
+    local out: { [string]: string } = {}
+    for _, g in Core.pool_groups(p, seed) do
+        for _, k in g.keys do
+            out[k] = g.kind
+        end
+    end
+    return out
+end
+
+-- The game's date as a day number (days since 1 January 2015; the game's month counts from 0).
+function Core.day_number(year: number, month0: number, day: number): number
+    local y, m = math.floor(year), math.floor(month0) + 1
+    if m <= 2 then
+        y -= 1
+    end
+    local era = y // 400
+    local yoe = y - era * 400
+    local doy = (153 * (m + (if m > 2 then -3 else 9)) + 2) // 5 + math.floor(day) - 1
+    local doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return math.max(0, era * 146097 + doe - 719468 - 16436)
+end
+
+local function between(rand: () -> number, r: { number }): number
+    return r[1] + math.floor(rand() * (r[2] - r[1] + 1))
+end
+
+-- Who is on when: worked out once per seed and day for all car parks.
+export type Window = { start: number, last: number }
+type Plan = { seed: number, day: number, groups: { Group }, on: { [string]: Window } }
+local plan: Plan? = nil
+
+local function plan_for(seed: number, day: number): Plan
+    if plan and plan.seed == seed and plan.day == day then
+        return plan
+    end
+    local groups: { Group }
+    if plan and plan.seed == seed then
+        groups = plan.groups
+    else
+        groups = {}
+        for p in Parks do
+            for _, g in Core.pool_groups(p, seed) do
+                table.insert(groups, g)
+            end
+        end
+    end
+    local on: { [string]: Window } = {}
+    -- special offers: one at a time, each a limited group picked by the seed
+    local limited: { Group } = {}
+    for _, g in groups do
+        if g.kind == "limited" then
+            table.insert(limited, g)
+        end
+    end
+    if #limited > 0 then -- a few hundred steps from 2015 on: cheap
+        local rand = rng(mix32(seed, 0x2545F491, 0x6C8E9CF5))
+        local t, prev = -1, 0 -- t: the last day of the one before
+        while true do
+            local start = t + between(rand, LIMITED_GAP) + 1
+            if start > day then
+                break
+            end
+            local last = start + between(rand, LIMITED_DAYS) - 1
+            local i = 1 + math.floor(rand() * #limited)
+            if i == prev then
+                i = i % #limited + 1
+            end
+            prev = i
+            if last >= day then
+                on[limited[i].id] = { start = start, last = last }
+                break
+            end
+            t = last
+        end
+    end
+    -- changing offers: each on its own cycle, there for a new number of days each time round
+    for _, g in groups do
+        if g.kind == "rotating" then
+            local h = 2166136261
+            for i = 1, #g.id do
+                h = mix32(bit32.bxor(h, string.byte(g.id, i)), 16777619, 0)
+            end
+            h = mix32(h, 0x9E3779B1, mix32(seed, 0x7FEB352D, 0x846CA68B))
+            local cycle = ROTATING_CYCLE[1] + h % (ROTATING_CYCLE[2] - ROTATING_CYCLE[1] + 1)
+            local phase = (h // 64) % cycle
+            local round = (day + phase) // cycle
+            local len = ROTATING_ON[1] + mix32(round, 0x27D4EB2F, h) % (ROTATING_ON[2] - ROTATING_ON[1] + 1)
+            len = math.min(len, cycle - 3)
+            local into = (day + phase) % cycle
+            if into < len then
+                on[g.id] = { start = day - into, last = day - into + len - 1 }
+            end
+        end
+    end
+    plan = { seed = seed, day = day, groups = groups, on = on }
+    return plan :: Plan
+end
+
+-- The special offers on that day: group id -> its group and window (for the messages and the list).
+-- The days Parq sends a message about a special offer: its first day, one in the middle and its last day.
+function Core.special_message(e: { start: number, last: number }, day: number): string?
+    if day == e.start then
+        return "start"
+    elseif day == e.last then
+        return "last"
+    elseif day == e.start + (e.last - e.start) // 2 then
+        return "mid"
+    end
+    return nil
+end
+
+-- Parq's messages up to `day`, newest first: those of the last 7 days, at most 8, each {stamp, day, what, id,
+-- park, free, keys}. A stamp grows with every message (day * 16 + its place that day). No message for an offer
+-- whose bays are all yours.
+Core.SMS_DAYS = 7
+Core.SMS_MAX = 8
+function Core.sms_list(seed: number, day: number, owned: { [string]: any }): { any }
+    local out = {}
+    for d = day - Core.SMS_DAYS + 1, day do
+        local today = {}
+        for id, e in Core.specials(seed, d) do
+            local what = Core.special_message(e, d)
+            if what then
+                local free = 0
+                for _, k in e.group.keys do
+                    if not owned[k] then
+                        free += 1
+                    end
+                end
+                if free > 0 then
+                    table.insert(today, { day = d, what = what, id = id, park = e.group.park, free = free, keys = e.group.keys })
+                end
+            end
+        end
+        table.sort(today, function(a, b) return a.id < b.id end)
+        for i, m in today do
+            if i <= 16 then
+                m.stamp = d * 16 + (i - 1)
+                table.insert(out, m)
+            end
+        end
+    end
+    local list = {}
+    for i = #out, math.max(1, #out - Core.SMS_MAX + 1), -1 do
+        table.insert(list, out[i])
+    end
+    return list
+end
+
+function Core.specials(seed: number, day: number): { [string]: { group: Group, start: number, last: number } }
+    local pl = plan_for(seed, day)
+    local out = {}
+    for _, g in pl.groups do
+        local w = pl.on[g.id]
+        if w and g.kind == "limited" then
+            out[g.id] = { group = g, start = w.start, last = w.last }
+        end
+    end
+    return out
+end
+
+-- The bays of a car park that are for sale (key -> its kind): the permanent ones and, with the game's `day`, the
+-- changing and special offers on that day. `owned` are bays the player has: never offered.
+function Core.offers(p: number, seed: number, owned: { [string]: any }?, day: number?): { [string]: string }
+    local out: { [string]: string } = {}
+    local on = if day then plan_for(seed, day).on else nil
+    for _, g in Core.pool_groups(p, seed) do
+        if g.kind == "always" or (on and on[g.id]) then
+            for _, k in g.keys do
+                if not (owned and owned[k]) then
+                    out[k] = g.kind
+                end
+            end
         end
     end
     return out
@@ -280,7 +498,9 @@ end
 export type Car = { model: string, plate: string, bg: string }
 -- g: the game garage (0 .. GARAGES-1) the bay's car park has; s: the bay's car slot in it (0 .. GARAGE_BAYS-1)
 export type Owned = { key: string, paid: number, plate_on: boolean, car: Car?, g: number, s: number }
-export type Save = { seed: number, bays: { Owned } }
+-- sms: Parq's messages read up to this one (a stamp, Core.sms_list), and the game conversation Parq's row sits
+-- above in the phone (anchor) since which message (astamp)
+export type Save = { seed: number, bays: { Owned }, sms: { read: number, anchor: number, astamp: number } }
 
 -- A story save holds at most 4096 bytes: at most about 52 a bay, so at most this many bays (older saves could
 -- hold 90: those still load).
@@ -320,12 +540,16 @@ function Core.encode_save(sv: Save): string
         table.insert(parts, table.concat({ o.key, tostring(math.floor(o.paid / 500 + 0.5)),
             if o.plate_on then "1" else "0", model, plate, tile, tostring(o.g), tostring(o.s) }, ","))
     end
+    local m = sv.sms
+    if m and (m.read ~= 0 or m.anchor ~= 0) then
+        table.insert(parts, string.format("M%d,%d,%d", m.read, m.anchor, m.astamp))
+    end
     return table.concat(parts, ";")
 end
 
 -- The other way; a fresh save (a new seed from `seed_hint`) for anything that is not a save.
 function Core.decode_save(s: unknown, seed_hint: number?): Save
-    local sv: Save = { seed = math.floor((seed_hint or 1) % 1000000) + 1, bays = {} }
+    local sv: Save = { seed = math.floor((seed_hint or 1) % 1000000) + 1, bays = {}, sms = { read = 0, anchor = 0, astamp = 0 } }
     if type(s) ~= "string" then
         return sv
     end
@@ -338,6 +562,10 @@ function Core.decode_save(s: unknown, seed_hint: number?): Save
     for i = 3, #parts do
         local f = string.split(parts[i], ",")
         local key = f[1] or ""
+        if string.sub(key, 1, 1) == "M" then
+            sv.sms = { read = math.floor(tonumber(string.sub(key, 2)) or 0), anchor = math.floor(tonumber(f[2]) or 0),
+                astamp = math.floor(tonumber(f[3]) or 0) }
+        end
         if Core.bay(key) and not seen[key] and #sv.bays < LOAD_MAX then
             seen[key] = true
             local o: Owned = { key = key, paid = (tonumber(f[2]) or 0) * 500, plate_on = f[3] ~= "0", car = nil,
@@ -599,6 +827,10 @@ Core.LANGS = {
         buy_ask = "Buy spot %d for %s?",
         empire = "Your empire", parks_n = "%d car parks", parks_one = "1 car park", worth = "worth %s",
         owned_band = "Yours",
+        kind_always = "Permanent offer", kind_rotating = "Changing offer", kind_limited = "Special offer",
+        sms_start = "Special offer at %s: %s, only for a few days. Have a look in Parq.",
+        sms_last = "Last day: the special offer at %s ends today.",
+        sms_mid = "Don't forget: the special offer at %s is still on. Have a look in Parq.",
     },
     de = {
         app = "Parq", mine = "Meine Plätze", buy = "Kaufen", spots = "%d Plätze", spot = "Platz %d", floor = "Ebene %d",
@@ -620,6 +852,10 @@ Core.LANGS = {
         buy_ask = "Platz %d für %s kaufen?",
         empire = "Dein Imperium", parks_n = "%d Parkhäuser", parks_one = "1 Parkhaus", worth = "Wert %s",
         owned_band = "Gehört dir",
+        kind_always = "Dauerangebot", kind_rotating = "Wechselndes Angebot", kind_limited = "Sonderangebot",
+        sms_start = "Sonderangebot in %s: %s, nur für ein paar Tage. Schau in Parq rein.",
+        sms_last = "Letzter Tag: Das Sonderangebot in %s endet heute.",
+        sms_mid = "Nicht vergessen: Das Sonderangebot in %s läuft noch. Schau in Parq rein.",
     },
     fr = {
         app = "Parq", mine = "Mes places", buy = "Acheter", spots = "%d places", spot = "Place %d", floor = "Niveau %d",
@@ -641,6 +877,10 @@ Core.LANGS = {
         buy_ask = "Acheter la place %d pour %s ?",
         empire = "Votre empire", parks_n = "%d parkings", parks_one = "1 parking", worth = "valeur %s",
         owned_band = "À vous",
+        kind_always = "Offre permanente", kind_rotating = "Offre variable", kind_limited = "Offre spéciale",
+        sms_start = "Offre spéciale à %s : %s, pour quelques jours seulement. Jette un œil à Parq.",
+        sms_last = "Dernier jour : l'offre spéciale à %s se termine aujourd'hui.",
+        sms_mid = "N'oublie pas : l'offre spéciale à %s est toujours là. Jette un œil à Parq.",
     },
     es = {
         app = "Parq", mine = "Mis plazas", buy = "Comprar", spots = "%d plazas", spot = "Plaza %d", floor = "Planta %d",
@@ -662,6 +902,10 @@ Core.LANGS = {
         buy_ask = "¿Comprar la plaza %d por %s?",
         empire = "Tu imperio", parks_n = "%d aparcamientos", parks_one = "1 aparcamiento", worth = "valor %s",
         owned_band = "Tuya",
+        kind_always = "Oferta permanente", kind_rotating = "Oferta cambiante", kind_limited = "Oferta especial",
+        sms_start = "Oferta especial en %s: %s, solo unos días. Echa un vistazo en Parq.",
+        sms_last = "Último día: la oferta especial en %s termina hoy.",
+        sms_mid = "No lo olvides: la oferta especial en %s sigue en pie. Echa un vistazo en Parq.",
     },
     it = {
         app = "Parq", mine = "I miei posti", buy = "Compra", spots = "%d posti", spot = "Posto %d", floor = "Piano %d",
@@ -683,6 +927,10 @@ Core.LANGS = {
         buy_ask = "Comprare il posto %d per %s?",
         empire = "Il tuo impero", parks_n = "%d parcheggi", parks_one = "1 parcheggio", worth = "valore %s",
         owned_band = "Tuo",
+        kind_always = "Offerta fissa", kind_rotating = "Offerta variabile", kind_limited = "Offerta speciale",
+        sms_start = "Offerta speciale a %s: %s, solo per pochi giorni. Dai un'occhiata su Parq.",
+        sms_last = "Ultimo giorno: l'offerta speciale a %s finisce oggi.",
+        sms_mid = "Non dimenticare: l'offerta speciale a %s è ancora attiva. Dai un'occhiata a Parq.",
     },
     pt = {
         app = "Parq", mine = "Minhas vagas", buy = "Comprar", spots = "%d vagas", spot = "Vaga %d", floor = "Piso %d",
@@ -704,6 +952,10 @@ Core.LANGS = {
         buy_ask = "Comprar a vaga %d por %s?",
         empire = "Seu império", parks_n = "%d estacionamentos", parks_one = "1 estacionamento", worth = "valor %s",
         owned_band = "Sua",
+        kind_always = "Oferta permanente", kind_rotating = "Oferta rotativa", kind_limited = "Oferta especial",
+        sms_start = "Oferta especial em %s: %s, só por alguns dias. Dá uma olhada no Parq.",
+        sms_last = "Último dia: a oferta especial em %s termina hoje.",
+        sms_mid = "Não te esqueças: a oferta especial em %s ainda está a decorrer. Dá uma olhadela no Parq.",
     },
     pl = {
         app = "Parq", mine = "Moje miejsca", buy = "Kup", spots = "%d miejsc", spot = "Miejsce %d", floor = "Poziom %d",
@@ -725,6 +977,10 @@ Core.LANGS = {
         buy_ask = "Kupić miejsce %d za %s?",
         empire = "Twoje imperium", parks_n = "Parkingi: %d", parks_one = "1 parking", worth = "wartość %s",
         owned_band = "Twoje",
+        kind_always = "Stała oferta", kind_rotating = "Zmienna oferta", kind_limited = "Oferta specjalna",
+        sms_start = "Oferta specjalna w %s: %s, tylko przez kilka dni. Zajrzyj do Parq.",
+        sms_last = "Ostatni dzień: oferta specjalna w %s kończy się dziś.",
+        sms_mid = "Nie zapomnij: oferta specjalna w %s wciąż trwa. Zajrzyj do Parq.",
     },
     ru = {
         app = "Parq", mine = "Мои места", buy = "Купить", spots = "Мест: %d", spot = "Место %d", floor = "Уровень %d",
@@ -746,6 +1002,10 @@ Core.LANGS = {
         buy_ask = "Купить место %d за %s?",
         empire = "Твоя империя", parks_n = "Парковок: %d", parks_one = "1 парковка", worth = "стоимость %s",
         owned_band = "Твоё",
+        kind_always = "Постоянное предложение", kind_rotating = "Меняющееся предложение", kind_limited = "Спецпредложение",
+        sms_start = "Спецпредложение в %s: %s, всего несколько дней. Загляните в Parq.",
+        sms_last = "Последний день: спецпредложение в %s заканчивается сегодня.",
+        sms_mid = "Не забудь: спецпредложение в %s всё ещё действует. Загляни в Parq.",
     },
     ja = {
         app = "Parq", mine = "マイ駐車枠", buy = "購入", spots = "%d枠", spot = "%d番", floor = "%d階",
@@ -767,6 +1027,10 @@ Core.LANGS = {
         buy_ask = "%d番を%sで購入しますか？",
         empire = "あなたの帝国", parks_n = "駐車場 %d か所", parks_one = "駐車場 1 か所", worth = "価値 %s",
         owned_band = "あなたのもの",
+        kind_always = "常設", kind_rotating = "入れ替わり", kind_limited = "期間限定",
+        sms_start = "期間限定：%s で %s、数日間だけ。Parq をチェック。",
+        sms_last = "最終日：%s の期間限定オファーは今日で終了。",
+        sms_mid = "お忘れなく：%s の期間限定オファーはまだ開催中。Parq をチェック。",
     },
     ko = {
         app = "Parq", mine = "내 주차칸", buy = "구매", spots = "%d칸", spot = "%d번", floor = "%d층",
@@ -788,6 +1052,10 @@ Core.LANGS = {
         buy_ask = "%d번을 %s에 구매할까요?",
         empire = "당신의 제국", parks_n = "주차장 %d곳", parks_one = "주차장 1곳", worth = "가치 %s",
         owned_band = "당신 것",
+        kind_always = "상시 판매", kind_rotating = "순환 판매", kind_limited = "특별 판매",
+        sms_start = "특별 판매: %s의 %s, 단 며칠간만. Parq에서 확인하세요.",
+        sms_last = "마지막 날: %s 특별 판매가 오늘 끝납니다.",
+        sms_mid = "잊지 마세요: %s 특별 판매가 아직 진행 중입니다. Parq에서 확인하세요.",
     },
     zh = {
         app = "Parq", mine = "我的车位", buy = "购买", spots = "%d个车位", spot = "%d号", floor = "%d层",
@@ -809,6 +1077,10 @@ Core.LANGS = {
         buy_ask = "购买%d号，价格%s？",
         empire = "你的帝国", parks_n = "%d个停车场", parks_one = "1个停车场", worth = "价值%s",
         owned_band = "归你",
+        kind_always = "常驻", kind_rotating = "轮换", kind_limited = "限时",
+        sms_start = "限时优惠：%s 的 %s，仅限几天。快去 Parq 看看。",
+        sms_last = "最后一天：%s 的限时优惠今天结束。",
+        sms_mid = "别忘了：%s 的限时优惠仍在进行。去 Parq 看看。",
     },
     zt = {
         app = "Parq", mine = "我的車位", buy = "購買", spots = "%d個車位", spot = "%d號", floor = "%d樓",
@@ -830,6 +1102,10 @@ Core.LANGS = {
         buy_ask = "購買%d號，價格%s？",
         empire = "你的帝國", parks_n = "%d個停車場", parks_one = "1個停車場", worth = "價值%s",
         owned_band = "歸你",
+        kind_always = "常駐", kind_rotating = "輪換", kind_limited = "限時",
+        sms_start = "限時優惠：%s 的 %s，僅限幾天。快去 Parq 看看。",
+        sms_last = "最後一天：%s 的限時優惠今天結束。",
+        sms_mid = "別忘了：%s 的限時優惠仍在進行。去 Parq 看看。",
     },
 } :: { [string]: Lang }
 
@@ -878,6 +1154,24 @@ function Core.set_language(code: string): string
     lang = l
     Core.language = code
     return code
+end
+
+-- The first letter as a capital (Latin and Cyrillic; other scripts have none): "for sale" at the start of a line.
+function Core.cap(s: string): string
+    local ok, c = pcall(utf8.codepoint, s, 1)
+    if not ok or type(c) ~= "number" then
+        return s
+    end
+    local u = c
+    if (c >= 0x61 and c <= 0x7A) or (c >= 0xE0 and c <= 0xFE and c ~= 0xF7) or (c >= 0x430 and c <= 0x44F) then
+        u = c - 0x20
+    elseif c >= 0x450 and c <= 0x45F then
+        u = c - 0x50
+    end
+    if u == c then
+        return s
+    end
+    return utf8.char(u) .. string.sub(s, utf8.offset(s, 2) or #s + 1)
 end
 
 function Core.tr(key: string, ...: any): string

@@ -10,7 +10,10 @@
 // The Parq script talks to this plugin over VISE events:
 //   in  "vise-parq:garages" {s = "g|slot,x,y,z,heading|...;g|..."}  the garages in use and their bays
 //   in  "vise-parq:enter" {g = n}, "vise-parq:leave" {g = n}     the player came into or left a car park
-//   out "vise-parq:garage" {ready, owned, why}                        what the game has
+//   out "vise-parq:garage" {ready, owned, taken}                      what the game has
+//
+// Other garage mods (ViceGarage and the like) put their garages into the same tables. The car slots of their places
+// are sent as "taken" ("x,y,z;..."), so that Parq does not sell a bay another mod already uses.
 
 #define NOMINMAX
 #include <windows.h>
@@ -33,7 +36,7 @@
 namespace {
 
 constexpr const char* kName = "vise-parq-garage";
-constexpr const char* kVersion = "0.3.1";
+constexpr const char* kVersion = "0.3.3";
 
 // ------------------------------------------------------------------ the game build and where things are
 
@@ -954,6 +957,42 @@ bool give(int g)
     return token != 0;
 }
 
+// The car slots of the places in the game's table that are not ours: another mod's garages ("x,y,z;" each).
+std::string takenSpots()
+{
+    static std::vector<uint32_t> slots;
+    if (slots.empty())
+        for (int i = 0; i < 256; i++)
+            slots.push_back(slotName(i));
+    std::string out;
+    const uint8_t* h = g_base + kTables[kPlaces].global;
+    uint8_t* rows = nullptr;
+    uint16_t n = 0;
+    if (!copy(&rows, h, 8) || !copy(&n, h + 8, 2) || !rows || n > 512)
+        return out;
+    for (int i = 0; i < n; i++) {
+        uint8_t row[0x90];
+        if (!copy(row, rows + size_t(i) * 0x90, sizeof(row)))
+            return out;
+        const uint32_t key = get<uint32_t>(row);
+        if (key - kPlace < static_cast<uint32_t>(kGarages))
+            continue;
+        const uint8_t* pts = reinterpret_cast<const uint8_t*>(get<uint64_t>(row + 0x58));
+        const uint16_t c = get<uint16_t>(row + 0x60);
+        for (int k = 0; k < c && k < 256 && pts; k++) {
+            uint8_t pt[kPoint];
+            if (!copy(pt, pts + size_t(k) * kPoint, sizeof(pt)))
+                break;
+            if (std::find(slots.begin(), slots.end(), get<uint32_t>(pt)) == slots.end())
+                continue;
+            char b[64];
+            std::snprintf(b, sizeof(b), "%.1f,%.1f,%.1f;", get<float>(pt + 0x10), get<float>(pt + 0x14), get<float>(pt + 0x18));
+            out += b;
+        }
+    }
+    return out;
+}
+
 void VISE_CALL onTick(void*, double dt)
 {
     Tick& t = g_tick;
@@ -1007,10 +1046,13 @@ void VISE_CALL onTick(void*, double dt)
         else if (w.use[g])
             all = false;
     }
-    const std::string state = std::string("{\"ready\":") + (known == kGarages ? "true" : "false") + ",\"owned\":\"" + have + "\"}";
+    const std::string taken = takenSpots();
+    const std::string state = std::string("{\"ready\":") + (known == kGarages ? "true" : "false") + ",\"owned\":\"" + have +
+                              "\",\"taken\":\"" + taken + "\"}";
     if (state != t.said) {
         t.said = state;
-        say("the game lists %d of our garages; owned: %s", known, have.empty() ? "none" : have.c_str());
+        say("the game lists %d of our garages; owned: %s; car slots of other places: %d", known,
+            have.empty() ? "none" : have.c_str(), static_cast<int>(std::count(taken.begin(), taken.end(), ';')));
         emit(state);
     }
     if (t.giving >= 0) {

@@ -22,7 +22,64 @@ for p = 1, parks do
 end
 print(string.format("offers: %d bays for sale in 80 parks, %d bays in runs of 5+, %d of %d floors with none", all, sections, empty_floors, floors))
 check(all > 50 and all < 1200, "a sensible number for sale")
-check(sections > 0, "some sections of 5-6")
+check(sections == 0, "no sections for sale from the start (they are limited offers)")
+-- the pool: sections are limited, every kind is there, the offer is the pool's "always" bays
+local kinds, pool_sections = { always = 0, limited = 0, rotating = 0 }, 0
+for p = 1, parks do
+    local pool = Core.pool(p, 7)
+    local off = Core.offers(p, 7)
+    local lim: { [string]: boolean } = {}
+    for k, kind in pool do kinds[kind] += 1 if kind == "limited" then lim[k] = true end check((kind == "always") == (off[k] == "always"), "offer = always") end
+    for k in lim do if Core.run_length(Core.bay(k) :: any, lim) >= 5 then pool_sections += 1 end end
+end
+check(kinds.always > 0 and kinds.limited > 0 and kinds.rotating > 0, "all three kinds in the pool")
+check(pool_sections > 0, "sections of 5-6 in the pool, as limited")
+-- another save, another offer (up to 0.3.8 big seeds all gave the same bays)
+local function offer_list(seed: number): string
+    local keys = {}
+    for p = 1, parks do for k in Core.offers(p, seed) do table.insert(keys, k) end end
+    table.sort(keys)
+    return table.concat(keys, ",")
+end
+local seen_offers: { [string]: boolean } = {}
+local distinct = 0
+for _, seed in { 123456, 654321, 999999, 500001, 271828, 314159, 777777, 42 } do
+    local l = offer_list(seed)
+    if not seen_offers[l] then distinct += 1 seen_offers[l] = true end
+end
+check(distinct == 8, "eight big seeds, eight different offers: " .. distinct)
+-- special offers: one at a time, 3-7 days each, 1-4 days apart; changing offers come and go
+do
+    local base = Core.day_number(2019, 7, 26)
+    check(Core.day_number(2015, 0, 1) == 0 and Core.day_number(2016, 2, 1) - Core.day_number(2016, 1, 28) == 2, "day numbers (leap year)")
+    local runs: { { start: number, last: number } } = {}
+    local prev: string? = nil
+    local most = 0
+    local rot_days: { [string]: number } = {}
+    for d = base, base + 120 do
+        local n = 0
+        for id, e in Core.specials(424242, d) do
+            n += 1
+            check(e.start <= d and d <= e.last, "a special offer is on in its window")
+            if id .. e.start ~= prev then table.insert(runs, { start = e.start, last = e.last }) prev = id .. e.start end
+        end
+        most = math.max(most, n)
+        for p = 1, 12 do for k, kind in Core.offers(p, 424242, nil, d) do if kind == "rotating" then rot_days[k] = (rot_days[k] or 0) + 1 end end end
+    end
+    check(most == 1, "one special offer at a time")
+    local ok_len, ok_gap = true, true
+    for i, r in runs do
+        local len = r.last - r.start + 1
+        if len < 3 or len > 7 then ok_len = false end
+        if i > 1 then local gap = r.start - runs[i - 1].last - 1 if gap < 1 or gap > 4 then ok_gap = false end end
+    end
+    check(#runs >= 10 and ok_len and ok_gap, "special offers last 3-7 days, 1-4 days apart: " .. #runs)
+    local some, never_all = 0, true
+    for _, n in rot_days do some += 1 if n == 121 then never_all = false end end
+    check(some > 0 and never_all, "changing offers come and go")
+    local a1, a2 = Core.specials(424242, base + 50), Core.specials(424242, base + 50)
+    for id in a1 do check(a2[id] ~= nil, "the same every time") end
+end
 check(empty_floors > floors * 0.3, "many floors with none")
 local o3 = Core.offers(1, 8)
 -- owned never offered
@@ -82,6 +139,7 @@ check(Core.plate("51BD3D233BD5DCC1") ~= nil, "plate lookup") check(Core.plate("C
 -- language
 check(Core.language_from_game(Core.joaat("de")) == "de" and Core.language_from_game(Core.joaat("ja")) == "ja", "language hashes")
 for code, l in Core.LANGS do for key in Core.LANGS.en do check(l[key] ~= nil, code .. " has " .. key) end end
+check(Core.cap("for sale") == "For sale" and Core.cap("à vendre") == "À vendre" and Core.cap("продаётся") == "Продаётся" and Core.cap("販売中") == "販売中" and Core.cap("") == "", "a capital at the start of a line")
 Core.set_language("de") check(Core.tr("spot", 14) == "Platz 14", "words")
 check(Core.format_price(125000) == "$125,000", "price text")
 -- the agent's voice: every language has every list, each as long as the English one; a bay keeps its line
@@ -114,6 +172,32 @@ do
     check(t == nil and z == nil, "no floor yet: ask again later")
     t, z = Core.sign_spot(b, function(t: number, lat: number): number? return if t > 2.7 then b.z + 0.12 else b.z end)
     check(t ~= nil and t > 2.75 and t < 2.85 and z == b.z + 0.12, "kerb right behind the line: the sign stands on it")
+end
+-- the message days of a special offer: first, middle, last, and never two on one day
+for len = 2, 6 do
+    local e = { start = 100, last = 100 + len }
+    local seen = {}
+    for d = 99, 100 + len + 1 do
+        local w = Core.special_message(e, d)
+        if w then seen[w] = (seen[w] or 0) + 1 end
+    end
+    check(seen.start == 1 and seen.mid == 1 and seen.last == 1, "three messages for " .. (len + 1) .. " days")
+end
+check(Core.special_message({ start = 5, last = 8 }, 6) == "mid", "middle of four days")
+-- Parq's messages: newest first, at most SMS_MAX, stamps that grow; the save keeps how far they were read
+do
+    local base = Core.day_number(2019, 7, 26)
+    local list = Core.sms_list(77, base + 30, {})
+    local ok = #list <= Core.SMS_MAX
+    for i = 2, #list do
+        ok = ok and list[i - 1].stamp > list[i].stamp and list[i].day >= base + 30 - Core.SMS_DAYS + 1
+    end
+    check(ok and #list > 0, "messages newest first: " .. #list)
+    local sv = Core.decode_save(nil, 5)
+    sv.sms = { read = list[1].stamp, anchor = 0x938DC279, astamp = list[1].stamp }
+    local back = Core.decode_save(Core.encode_save(sv), 1)
+    check(back.sms.read == list[1].stamp and back.sms.anchor == 0x938DC279 and back.sms.astamp == list[1].stamp, "the save keeps the messages' state")
+    check(Core.decode_save("S3;12", 1).sms.read == 0, "an older save: nothing read")
 end
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then error("tests failed") end

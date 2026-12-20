@@ -128,6 +128,10 @@ local function native(name: string, sig: string, ...: any): ...any
     if name == "HUD::GET_DEFAULT_SCRIPT_RENDERTARGET_RENDER_ID" then return 1 end
     if name == "GRAPHICS::GET_ACTUAL_SCREEN_RESOLUTION" then buffer.writei32(a[1], 0, 1920) buffer.writei32(a[2], 0, 1080) return end
     if name == "VISE::_SHOW_OBJECTIVE" then table.insert(W.objectives, buffer.readstring(a[1], 0, buffer.len(a[1]) - 1)) return 1 end
+    if name == "CLOCK::GET_CLOCK_DAY_OF_MONTH" then return if W.date then W.date[3] else nil end
+    if name == "CLOCK::GET_CLOCK_MONTH" then return if W.date then W.date[2] else nil end
+    if name == "CLOCK::GET_CLOCK_YEAR" then return if W.date then W.date[1] else nil end
+    if name == "VISE::_CLEAR_OBJECTIVE" then W.objectives_cleared = (W.objectives_cleared or 0) + 1 return true end
     if name == "VISE::_CREATE_OBJECT" then
         new_obj("obj", a[1], a[2], a[3], a[4])
         return 1
@@ -178,6 +182,8 @@ local function native(name: string, sig: string, ...: any): ...any
     if name == "ENTITY::GET_ENTITY_POPULATION_TYPE" then local e = W.ents[a[1]] return if e and e.pop then e.pop else 6 end
     if name == "ENTITY::IS_ENTITY_A_MISSION_ENTITY" then local e = W.ents[a[1]] return e ~= nil and e.pop == 8 end
     if name == "MAP::GET_BLIP_FROM_ENTITY" then return 0 end
+    if name == "MAP::BLIP_ADD_FOR_COORDS" then W.blip_next = (W.blip_next or 0x4000) + 0x101 W.blips = (W.blips or 0) + 1 return W.blip_next end
+    if name == "MAP::REMOVE_BLIP" then buffer.writei32(a[1], 0, 0) W.blips = (W.blips or 0) - 1 W.blips_gone = (W.blips_gone or 0) + 1 return end
     if name == "VEHICLE::SET_ALL_VEHICLE_GENERATORS_ACTIVE_IN_AREA" then
         if a[7] then W.gens_on += 1 else W.gens_off += 1 end
         return
@@ -224,6 +230,8 @@ v.events = {
 }
 v.gameui = {
     available = function() return true end,
+    text_key = function(text: string) W.texts = W.texts or {} local k = 0x4C410000 + #W.texts W.texts[k] = text W.texts[#W.texts + 1] = text return k end,
+    text_set = function(hash: number, text: string) return true end,
     picture_load = function(path, name) return "0x00000000000000" .. string.format("%02X", #name) end,
     game_atlas = function() return nil, "building" end,
     save_get = function(name) return W.gen, W.payload, if W.payload == nil then "empty" else nil end,
@@ -238,6 +246,7 @@ v.gameui = {
         app_remove = function() return true end,
         app_poll = function() local n = W.launches W.launches = 0 return n end,
         is_open = function() return W.phone_open end,
+        message_send = function(thread: string, body: string) W.sms = W.sms or {} table.insert(W.sms, { thread, body }) return 1 end,
     },
 }
 
@@ -331,15 +340,22 @@ for p = 1, #Core.PARKS do
     local best = nil
     for k in o do
         local b = Core.bay(k) :: any
-        if Core.run_length(b, o) >= 5 then best = b end
+        if Core.run_length(b, o) >= 2 then best = b end
     end
     if best then P, bay = p, best break end
 end
-check(bay ~= nil, "a park with a section of 5+")
+check(bay ~= nil, "a park with bays side by side")
 W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = bay.x, bay.y, bay.z
 tick(10)
 check(W.gens_off > 0, "bays near you held (generators off): " .. W.gens_off)
-check(#W.objectives > 0 and string.find(W.objectives[#W.objectives], "zu kaufen", 1, true) ~= nil, "message in the bay for sale: " .. tostring(W.objectives[#W.objectives]))
+check(#W.objectives > 0 and string.find(W.objectives[#W.objectives], "Zu kaufen", 1, true) ~= nil, "message in the bay for sale: " .. tostring(W.objectives[#W.objectives]))
+-- out of the bay: the line goes (the game would keep it as the objective, on the HUD button and the map)
+W.objectives_cleared = 0
+W.ents[PLAYER].x += 30
+tick(6)
+check(W.objectives_cleared == 1, "the bay's message taken away when you leave the bay")
+W.ents[PLAYER].x -= 30
+tick(6)
 
 -- 3. open the app there: the bay's page in the car park
 W.phone_open = true
@@ -584,6 +600,115 @@ local function heard(f: () -> ()): string?
     return if #W.sounds > n then W.sounds[n + 1] else nil
 end
 check(heard(function() press("B") end) == "lib/vise_parq_back.wav", "back has its own sound")
+
+-- 8b. the game's days: changing and special offers follow the date, a special offer is announced by message
+local function date_of(n: number): { number }
+    local y, m, d = 2019, 7, 26 -- the game's month counts from 0
+    local dim = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+    for _ = 1, n do
+        d += 1
+        if d > dim[m + 1] + (if m == 1 and y % 4 == 0 then 1 else 0) then
+            d, m = 1, m + 1
+            if m > 11 then m, y = 0, y + 1 end
+        end
+    end
+    return { y, m, d }
+end
+check(Core.day_number(2019, 7, 26) + 40 == Core.day_number(table.unpack(date_of(40))), "day numbers count on across months")
+local base = Core.day_number(2019, 7, 26)
+local start_n, last_n, sid = nil :: number?, nil :: number?, nil :: string?
+for n = 1, 60 do
+    for id, e in Core.specials(77, base + n) do
+        if e.start == base + n and e.last > e.start and not start_n then start_n, last_n, sid = n, e.last - base, id end
+    end
+end
+check(start_n ~= nil, "a special offer within 60 days")
+-- Parq's messages: what goes to vise-parq-sms (event "vise-parq:sms", VISE text keys, newest first)
+local function last_sms(): any
+    for _, q in { W.sent, W.garage_msgs } do
+        for i = #q, 1, -1 do
+            if q[i].name == "vise-parq:sms" then
+                return q[i].payload
+            end
+        end
+    end
+    return nil
+end
+local function has_sms(p: any, word: string): boolean
+    for i = 1, if p then p.n else 0 do
+        if string.find((W.texts or {})[p["m" .. i]] or "", word, 1, true) == 1 then
+            return true
+        end
+    end
+    return false
+end
+W.date = date_of(start_n :: number)
+tick(6)
+local sp = last_sms()
+check(sp ~= nil and sp.n >= 1 and sp.unread == true and has_sms(sp, "Special offer"), "a message when a special offer starts")
+check(sp ~= nil and sp.preview == sp.m1 and sp.n <= Core.SMS_MAX, "the newest one is the preview")
+check(sp ~= nil and type(sp.p1) == "number" and sp.p1 ~= 0 and type(sp.l1) == "number" and sp.x1 == nil, "the message carries the map pin of its car park")
+local routes_before = W.routes
+for _, f in W.listeners["vise-parq:sms-state"] or {} do
+    f({ stamp = sp.stamp, anchor = 0x938DC279, opened = true })
+end
+tick(12)
+local sp2 = last_sms()
+check(sp2 ~= nil and sp2.unread == false and sp2.anchor == 0x938DC279 and sp2.anchor_stamp == sp.stamp, "read once the chat was opened; the place kept")
+check(W.routes == routes_before and sp2.p1 == sp.p1, "opening the chat sets no route; the pin stays the same")
+local mid_n = (start_n :: number) + ((last_n :: number) - (start_n :: number)) // 2
+W.date = date_of(mid_n)
+tick(6)
+local sp3 = last_sms()
+check(sp3 ~= nil and sp3.unread == true and has_sms(sp3, "Don't forget") and has_sms(sp3, "Special offer"), "a reminder in the middle, the first message still there")
+W.date = date_of(last_n :: number)
+tick(6)
+check(has_sms(last_sms(), "Last day"), "a message on its last day")
+W.date = date_of((last_n :: number) + 1)
+tick(6)
+local spx = last_sms()
+local expired = false
+for i = 1, if spx then spx.n else 0 do
+    if spx["x" .. i] == 1 and spx["p" .. i] == nil then expired = true end
+end
+check(expired and (W.blips_gone or 0) >= 1, "after the offer its messages show an expired pin, and its blip is gone")
+W.date = date_of(last_n :: number)
+tick(40)
+check(string.find(W.payload or "", ";M", 1, true) ~= nil, "the save keeps how far the messages were read: " .. tostring(W.payload))
+W.date = date_of(start_n :: number)
+tick(2)
+-- standing in a bay of the special offer: the line at the bottom says what kind of offer it is
+local sb = Core.bay((Core.specials(77, base + (start_n :: number))[sid :: string]).group.keys[1]) :: any
+local px, py, pz = W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z
+W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = sb.x, sb.y, sb.z
+tick(6)
+check(string.find(W.objectives[#W.objectives], "Special offer", 1, true) ~= nil, "a bay of the special offer says so: " .. tostring(W.objectives[#W.objectives]))
+W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = px, py, pz
+tick(6)
+W.date = nil
+
+-- 9. Another garage mod (ViceGarage and the like): the garage plugin says where its car slots are; Parq keeps running
+-- and does not sell those bays
+local tp, tk = nil :: number?, nil :: string?
+for p = 1, #Core.PARKS do
+    for k in Core.offers(p, 77, {}, nil) do
+        tp, tk = p, k
+        break
+    end
+    if tk then break end
+end
+local tb = Core.bay(tk :: string) :: any
+for _, f in W.listeners["vise-parq:garage"] or {} do
+    f({ ready = true, owned = "", taken = string.format("%.1f,%.1f,%.1f;", tb.x, tb.y, tb.z) })
+end
+tick(2)
+local said_taken = false
+for _, l in W.logs do if string.find(l, "other mods' garages: 1", 1, true) then said_taken = true end end
+check(said_taken, "the car slots of another mod's garage are heard")
+W.phone_open = true
+W.launches = 1
+tick(3)
+check(shows("splash") or shows("My spots") or shows("Buy"), "Parq stays on with another garage mod")
 for _, f in v.unloads do f("reload") end
 check(W.gens_on > 0, "bays let go on unload")
 

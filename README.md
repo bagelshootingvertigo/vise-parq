@@ -51,6 +51,12 @@
 > bays in the save. **Back up your saves before you install it**, and keep that backup.
 > See [Before you install: back up your saves](#before-you-install-back-up-your-saves).
 
+> [!NOTE]
+> **Together with [ViceGarage](https://github.com/vicegarage/vicegarage): use ViceGarage 0.3.1 or newer.** Both mods add
+> garages to the same tables of the game. Since its 0.3.1, ViceGarage lets Parq go first and adds its lots to Parq's rows.
+> Parq does not sell a bay that ViceGarage (or any other garage mod) already uses. Older versions of ViceGarage could make
+> the game drop the cars kept in its garages from your save: update it, and back up your saves before you try the two together.
+
 ## Preview
 
 <div align="center">
@@ -75,6 +81,8 @@
 - **A phone app in the game's own look.** Parq gets its own icon on the phone and is drawn into the phone's display like the game's own apps: cards, tabs (**My spots** and **Buy**), a start screen with an animated barrier, and its own sounds for every action (choose, move, switch tab, go back, buy, sell).
 - **80 multi-storey car parks across Leonida.** Every multi-storey car park from the game's own car park list, with all its floors and rows of bays. Prices follow the area (5 price tiers, from about **$22,000** to **$125,000** per bay), the floor (the ground floor costs a bit more, the open top floor less) and how many neighbouring bays you could still buy.
 - **Buy from anywhere, or go and look first.** The **Buy** tab lists the car parks by distance, with the number of free bays and the lowest price. Each car park has a **floor plan** per level that shows which bays are for sale, yours, or taken, and where you are.
+- **Permanent, changing and special offers.** Each story save has its own bays for sale: permanent offers, changing offers that come and go over the in-game days, and special offers (whole sections, dear car parks) for a few in-game days, announced by a message from Parq.
+- **Messages from Parq.** With the plugin `vise-parq-sms`, Parq is a conversation in the phone's Messages app, with its picture, its messages and a dot while unread. A new message also shows the game's own notification card at the bottom right. Each message carries the game's own map pin of its car park, which you select to set your waypoint, as in the game's messages; once the offer is over, the pin says "Map Pin Expired". While a special offer is on, its car park shows on the map with Parq's icon.
 - **Bays for sale stay free.** In car parks near you, the game parks none of its own cars in bays that are for sale or yours, so you can drive in and look.
 - **Your bays become real garage spots of the game.** With the plugin `vise-parq-garage`, every car park you own bays in becomes a garage of the game: it counts when you register a car, the game keeps your cars there in its own save, offers them in its car delivery app and puts them out when you come back to the car park. Parq itself never spawns or saves a car.
 - **A reserved sign with your plate.** Each bay of yours gets a "Permit Parking Only" sign at its head, placed clear of the wheel stop and kerb, with the **number plate of the car you parked there** (read with the plugin `vise-plate`, in the plate's own design). You can turn the plate off per bay.
@@ -112,9 +120,9 @@
   - its Luau runtime `plugins\vise-luau.asi`
   - its streaming layer `plugins\vise-vfs.asi` (for the sign and plate models in `mods\stream\`)
   - its UI kit in `scripts\lib\` (`ui_kit_draw.luau` and the files it loads)
-- The two plugins from the release zip: **`vise-parq-garage.asi`** (garages) and **`vise-plate.asi`** (plates on the sign).
+- The three plugins from the release zip: **`vise-parq-garage.asi`** (garages), **`vise-plate.asi`** (plates on the sign) and **`vise-parq-sms.asi`** (Parq's messages and their notification card).
 
-Parq needs no other mod.
+Parq needs no other mod. With ViceGarage, use ViceGarage **0.3.1 or newer** (see the note at the top).
 
 ## Install
 
@@ -131,15 +139,17 @@ The game must be closed: while it runs, the files are locked.
    bin\scripts\lib\vise_parq_*.png, vise_parq_*.wav
    bin\plugins\vise-parq-garage.asi
    bin\plugins\vise-plate.asi
+   bin\plugins\vise-parq-sms.asi
    bin\mods\stream\addon\   (the sign and plate models)
    ```
 
 5. Start the game through VISE. `vise.log` (next to the runner) should show:
 
    ```
-   vise-parq-garage: loaded 0.3.1 on game build 1.0.2.1
+   vise-parq-garage: loaded 0.3.3 on game build 1.0.2.1
    vise-plate: loaded 0.2.1, title 1.0.2.1 found
-   vise_parq: 0.3.8 loaded: 80 car parks
+   vise-parq-sms: loaded 0.2.6
+   vise_parq: 0.3.9 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 
@@ -179,8 +189,10 @@ Settings sit at the top of `bin\scripts\vise_parq.luau` (`SETTINGS`). You don't 
 
 ## Known issues (alpha)
 
+- **ViceGarage older than 0.3.1.** Together with an older ViceGarage, the game can drop the cars in ViceGarage's garages from the save. Update ViceGarage to 0.3.1 or newer.
 - **Dark streak on the sign.** At some sun angles the reserved sign and its pole show a dark vertical streak or a dark side. It is a model problem (the sign model is built mirrored); a fix is in work.
 - **No collision on the sign.** You and cars pass through the sign's pole: the sign model has no collision shape yet.
+- **The message card can wait.** The notification card of a Parq message comes only when the game's own card queue is free. While the game holds back a card of its own (for example until you move again), Parq's waits; after 2 minutes it is dropped, and the message is still in the phone.
 - **Garages only on `1.0.2.1`.** The garage plugin works on the game's memory layout of build 1.0.2.1 and stays off on any other build. Bays can then still be bought, but the game does not keep cars in them.
 - **Controller in the app.** The app reads the pad through XInput, as VISE does: Xbox pads (and pads that show up as one) work. A PlayStation pad without an XInput layer may do nothing in the app; keyboard and mouse always work. When you open the app, `vise.log` says which controller VISE reads (`vise_parq: controller: …`): please add that line to your issue.
 - Found something else? Please open an [issue](https://github.com/bagelshootingvertigo/vise-parq/issues) with your `vise.log`.
@@ -199,6 +211,7 @@ scripts\lib\vise_parq_plates.luau the game's plate designs
 scripts\lib\vise_parq_words.luau  all texts in 12 languages
 plugins\vise-parq-garage\         C++ plugin: Parq's bays as garages of the game
 plugins\vise-plate\               C++ plugin: reads a car's number plate
+plugins\vise-parq-sms\            C++ plugin: Parq's messages in the phone and their notification card
 tests\                            Luau tests for the core and the app's flow
 tools\                            how the art and sounds were made
 ```

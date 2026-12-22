@@ -2,5 +2,5 @@
   <rect x="1" y="1" width="174" height="50" rx="12" fill="#14161b" stroke="#2ee6c5" stroke-width="2"/>
   <g transform="translate(16 14)" fill="#2ee6c5"><rect x="0" y="0" width="24" height="24" rx="6" fill="none" stroke="#2ee6c5" stroke-width="2.4"/><path d="M6 7l6 11 6-11" fill="none" stroke="#2ee6c5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></g>
   <text x="52" y="21" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="11" fill="#9aa0aa" letter-spacing="0.6">REQUIRES</text>
-  <text x="52" y="39" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">VISE 0.8.0</text>
+  <text x="52" y="39" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">VISE 0.9.5</text>
 </svg>

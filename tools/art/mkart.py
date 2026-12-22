@@ -321,7 +321,7 @@ def shape_img(w, h, alpha_fn, S=3):
 
 def parts():
     """The vanilla phone apps' pieces, white (tinted when drawn): a card, the ring round the chosen card, a pill
-    ring, and six small pictograms: car, pin, parking sign, route arrow, plate, price tag."""
+    ring, and seven small pictograms: car, pin, parking sign, route arrow, plate, price tag, star (special offers)."""
     out = {}
     out['card'] = shape_img(512, 128, lambda x, y: fill(d_rbox(x, y, 3, 3, 509, 125, 24)))
     out['ring'] = shape_img(512, 128, lambda x, y: cover(np.abs(d_rbox(x, y, 5, 5, 507, 123, 22)), 2.5))
@@ -346,7 +346,19 @@ def parts():
     def tag(x, y):
         a = fill(d_poly(x, y, [(9, 12), (33, 9), (56, 32), (32, 56), (9, 33)]))
         return a * (1 - fill(np.hypot(x - 21, y - 21) - 5))
-    for name, fn in (('car', car), ('pin', pin), ('psign', psign), ('route', route), ('plate', plate), ('tag', tag)):
+    def star(x, y):
+        pts = []
+        for i in range(10):
+            r, t = (25.0 if i % 2 == 0 else 12.5), math.radians(36 * i)
+            pts.append((32 + r * math.sin(t), 34 - r * math.cos(t)))
+        d, inside = None, np.zeros(x.shape, bool)
+        for i in range(10):
+            (ax, ay), (bx, by) = pts[i], pts[(i + 1) % 10]
+            e = d_seg(x, y, ax, ay, bx, by)
+            d = e if d is None else np.minimum(d, e)
+            inside ^= ((ay > y) != (by > y)) & (x < (bx - ax) * (y - ay) / ((by - ay) or 1e-9) + ax)
+        return fill(np.where(inside, -d, d) - 3)  # 3 px wider all round: soft points
+    for name, fn in (('car', car), ('pin', pin), ('psign', psign), ('route', route), ('plate', plate), ('tag', tag), ('star', star)):
         out[name] = shape_img(64, 64, fn, 4)
     return out
 
@@ -369,7 +381,7 @@ def atlas():
     P = parts()
     for name, (x, y) in (('card', (512, 336)), ('ring', (512, 472)), ('pill', (512, 608)), ('car', (512, 664)),
                          ('pin', (584, 664)), ('psign', (656, 664)), ('route', (728, 664)), ('plate', (800, 664)),
-                         ('tag', (872, 664))):
+                         ('tag', (872, 664)), ('star', (944, 664))):
         img = P[name]
         h, w = img.shape[:2]
         A[y:y + h, x:x + w] = img

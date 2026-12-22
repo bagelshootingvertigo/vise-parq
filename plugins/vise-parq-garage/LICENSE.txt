@@ -1,0 +1,42 @@
+vise-parq-garage, from version 0.3.4 on
+Copyright (c) 2026 bagelshootingvertigo. All rights reserved.
+
+You may, free of charge:
+- use vise-parq-garage.asi together with Parq in your own game;
+- pass it on as part of Parq's complete, unchanged release zip.
+
+Without written permission you may not:
+- change it, or pass on a changed version;
+- put it, or parts of it, into another mod, tool or download;
+- sell it;
+- decompile or disassemble it to copy it, except where the law allows this in any case.
+
+It is provided "as is", without warranty of any kind. As far as the law allows, the author is not liable for any
+damage that comes from using it, lost saves included. Back up your saves.
+
+Versions up to 0.3.3 were published under the GNU General Public License v3.0 and stay under it.
+
+------------------------------------------------------------------------------
+vise-parq-garage uses the VISE SDK, under this licence:
+
+MIT License
+
+Copyright (c) 2026 letilav0
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

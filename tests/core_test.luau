@@ -1,4 +1,7 @@
-local Core = require("vise_parq_core")
+-- run from packages/vise_parq/scripts: our modules in lib/ (the package form "@/name" is the same file)
+local plain_require = require
+require = function(name: string) return plain_require((string.gsub(name, "^@/", ""))) end
+local Core = require("@/vise_parq_core")
 local passed, failed = 0, 0
 local function check(c: any, what: string) if c then passed += 1 else failed += 1 print("  FAIL: " .. what) end end
 -- bays
@@ -198,6 +201,67 @@ do
     local back = Core.decode_save(Core.encode_save(sv), 1)
     check(back.sms.read == list[1].stamp and back.sms.anchor == 0x938DC279 and back.sms.astamp == list[1].stamp, "the save keeps the messages' state")
     check(Core.decode_save("S3;12", 1).sms.read == 0, "an older save: nothing read")
+end
+do -- a closed car park (police impound) sells nothing, and the others keep their numbers
+    local closed = 0
+    for p, park in Core.PARKS do
+        if Core.CLOSED[park.name] then
+            closed = p
+            local n = 0
+            for seed = 1, 40 do
+                for day = 4000, 4060, 3 do for _ in Core.offers(p, seed, nil, day) do n += 1 end end
+                n += #Core.pool_groups(p, seed)
+            end
+            check(n == 0, "nothing for sale in " .. park.name)
+        end
+    end
+    check(closed == 31 and #Core.PARKS == 80, "Flamingo Lane Parking Deck is still car park 31 of 80")
+    local sp = Core.specials(424242, 4100)
+    for _, e in sp do check(not Core.CLOSED[Core.PARKS[e.group.park].name], "no special offer in a closed car park") end
+end
+do -- the copy of your bays beside the saves: one line a playthrough, the newest first, at most Core.BACKUPS
+    check(Core.day_text(Core.day_number(2019, 8, 4)) == "2019-09-04" and Core.day_text(Core.day_number(2024, 1, 29)) == "2024-02-29",
+        "day_text is day_number backwards")
+    local function save(seed: number, n: number): Core.Save
+        local sv = Core.decode_save(nil, seed)
+        sv.seed = seed
+        for i = 1, n do table.insert(sv.bays, { key = "1:1:" .. i, paid = 5000, plate_on = true, g = 0, s = i - 1 }) end
+        return sv
+    end
+    local text = Core.backup_put(nil, save(11, 2), 1700)
+    text = Core.backup_put(text, save(22, 3), 1710)
+    text = Core.backup_put(text, save(11, 4), 1720) -- the same playthrough again: its line moves up, not twice
+    local l = Core.backup_list(text)
+    check(#l == 2 and l[1].seed == 11 and #l[1].save.bays == 4 and l[1].day == 1720 and l[2].seed == 22 and #l[2].save.bays == 3,
+        "backup: newest first, one line a playthrough")
+    check(l[1].save.bays[4].key == "1:1:4" and l[1].save.bays[4].s == 3, "backup keeps the bays as they were")
+    check(#Core.backup_list(text, 11) == 1 and Core.backup_list(text, 11)[1].seed == 22, "backup: not the save's own playthrough")
+    for seed = 100, 110 do text = Core.backup_put(text, save(seed, 1), seed) end
+    check(#Core.backup_list(text) == Core.BACKUPS, "backup: at most " .. Core.BACKUPS .. " playthroughs")
+    check(#Core.backup_list(Core.backup_put(text, save(110, 0), 1)) == Core.BACKUPS - 1, "backup: a playthrough with no bays left loses its line")
+    check(#Core.backup_list(Core.backup_put(nil, save(5, 0), 1)) == 0 and #Core.backup_list("junk\n1|x|y") == 0,
+        "backup: nothing to bring back from no bays or junk")
+end
+-- worked out a few car parks at a time, not all in one tick
+do
+    check(not Core.prepare(515151, 3), "prepare: 3 car parks are not all")
+    local n = 1
+    while not Core.prepare(515151, 3) do n += 1 end
+    check(n == 26, "prepare: all 80 after 27 goes: " .. n + 1)
+    check(Core.prepare(515151, 0), "prepare: ready stays ready")
+    check(not Core.prepare(515152, 0), "prepare: another save's seed starts again")
+    -- the same offers whatever day was asked before
+    local function text(day: number): string
+        local out = {}
+        for id, e in Core.specials(515152, day) do table.insert(out, id .. e.start .. "-" .. e.last) end
+        for p = 1, 80 do for k, kind in Core.offers(p, 515152, nil, day) do table.insert(out, k .. kind) end end
+        table.sort(out)
+        return table.concat(out, ",")
+    end
+    local first = text(1711)
+    for d = 1690, 1730 do text(d) end
+    Core.offers(1, 9, nil, 3)
+    check(text(1711) == first, "a day's offers do not depend on the days asked before")
 end
 print(string.format("%d passed, %d failed", passed, failed))
 if failed > 0 then error("tests failed") end

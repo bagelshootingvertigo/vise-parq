@@ -1,6 +1,8 @@
--- Runs scripts/vise_parq.luau against a fake VISE and a fake world: the phone icon, opening the app in a
+-- Runs packages/vise_parq/scripts/vise_parq.luau against a fake VISE and a fake world: the phone icon, opening the app in a
 -- bay for sale, buying it, the car parked there and its plate on the sign, the pages, selling, the save.
 local VERBOSE = false
+-- A runner that counts a tick's steps as VISE does (loops and calls; VISE stops the script at 120000) gives them here.
+local STEPS = (_G :: any).__steps
 local DUMP = (_G :: any).DUMP_PIECES == true
 local passed, failed = 0, 0
 local function check(c: any, what: string)
@@ -178,7 +180,7 @@ local function native(name: string, sig: string, ...: any): ...any
         return
     end
     if name == "PLAYER::GET_PLAYERS_LAST_VEHICLE" then return W.last_vehicle or NO end
-    if name == "PED::GET_VEHICLE_PED_IS_IN" then return W.in_vehicle or NO end
+    if name == "PED::GET_VEHICLE_PED_IS_USING" then return W.in_vehicle or NO end
     if name == "ENTITY::GET_ENTITY_POPULATION_TYPE" then local e = W.ents[a[1]] return if e and e.pop then e.pop else 6 end
     if name == "ENTITY::IS_ENTITY_A_MISSION_ENTITY" then local e = W.ents[a[1]] return e ~= nil and e.pop == 8 end
     if name == "MAP::GET_BLIP_FROM_ENTITY" then return 0 end
@@ -214,7 +216,9 @@ v.native = {
     handle_valid = function(h) return type(h) == "string" and #h == 16 and h ~= NO and (W.ents[h] ~= nil or h == PLAYER) end,
     call = native,
 }
-v.storage = { get = function() return nil end, set = function() return true end, remove = function() return true end }
+W.store = {} :: { [string]: any }
+v.storage = { get = function(k) return W.store[k] end, set = function(k, val) W.store[k] = val return true end,
+    remove = function(k) W.store[k] = nil return true end }
 W.sounds = {} :: { string }
 v.audio = { play = function(path: string) table.insert(W.sounds, path) return true end }
 v.input = {
@@ -252,9 +256,11 @@ v.gameui = {
 
 local env = setmetatable({ vise = v }, { __index = _G })
 local modules = {}
--- run from scripts/: our modules in lib/, VISE's UI kit (ui_kit_*.luau from its scripts\\lib) in vise-lib/
+-- run from packages/vise_parq/scripts: our modules in lib/ ("@/name" in the package), VISE's UI kit (ui_kit_*.luau from
+-- its scripts\\lib) in vise-lib/
 local DIRS = { "", "lib/", "vise-lib/" }
 env.require = function(name: string)
+    name = string.gsub(name, "^@/", "")
     if modules[name] == nil then
         local chunk = nil
         for _, d in DIRS do
@@ -304,7 +310,9 @@ local function tick(n: number?)
             end
         end
         W.frame = {}
-        for _, f in v.ticks do f(0.1) end
+        if STEPS then STEPS() end
+        for _, f in v.ticks do f(W.dt or 0.1) end
+        if STEPS then W.steps = math.max(W.steps or 0, STEPS()) end
         W.pad = {}
     end
 end
@@ -329,7 +337,7 @@ end
 
 -- 1. the icon (the game in German)
 W.lang = Core.joaat("de")
-tick(5)
+tick(40) -- (what is for sale is worked out over the first 27 ticks)
 check(W.app_adds == 1, "phone icon added once")
 
 -- 2. into a bay for sale (German)
@@ -363,7 +371,7 @@ W.launches = 1
 tick(3)
 -- the start screen first: the barrier, the word mark, a line of the agent, the barrier's sound
 check(shows("splash") and not shows(Core.PARKS[P].name), "the start screen shows first")
-check(W.sounds[#W.sounds] == "lib/vise_parq_open.wav", "the barrier sounds")
+check(W.sounds[#W.sounds] == "@/assets/vise_parq_open.wav", "the barrier sounds")
 local line_ok = false
 for _, t in Core.WORDS.de.tagline do if shows(t) then line_ok = true end end
 check(line_ok, "one of the agent's lines on the start screen")
@@ -398,7 +406,7 @@ tick(3)
 check(W.cash == cash0 - price, "paid " .. price .. " (" .. (cash0 - W.cash) .. ")")
 check(shows("Route") and shows("Verkaufen") and shows("Kennzeichen am Schild"), "the bay's own page")
 check(shows("stamp"), "the stamp lands on the bought bay")
-check(W.sounds[#W.sounds] == "lib/vise_parq_bought.wav", "the till rings")
+check(W.sounds[#W.sounds] == "@/assets/vise_parq_bought.wav", "the till rings")
 check(shows(Core.pitch(bay.key)), "the agent's line about the bay")
 dump("2_bought")
 check(W.sets_done > 0 and string.find(W.payload, bay.key, 1, true) ~= nil, "in the story save: " .. tostring(W.payload))
@@ -488,6 +496,18 @@ for _, e in W.garage_msgs do
 end
 check(type(lay) == "string" and string.match(lay, "^0|0,[%-%d.]+,[%-%d.]+,[%-%d.]+,[%-%d.]+$") ~= nil, "the garage layout sent: " .. tostring(lay))
 check(entered == 0, "the plugin told the player came into garage 0's car park")
+-- the garage plugin hears whether you are at your bays, and whether in a car
+local spots = nil
+for _, e in W.garage_msgs do if e.name == "vise-parq:spots" then spots = e.payload end end
+check(spots ~= nil and spots.g == 0 and spots.on == true and spots.car == false, "on foot at the bays: at the spots of garage 0, not in a car")
+W.in_vehicle = CAR
+tick(40)
+for _, e in W.garage_msgs do if e.name == "vise-parq:spots" then spots = e.payload end end
+check(spots ~= nil and spots.g == 0 and spots.on == true and spots.car == true, "in a car at the bays: the plugin told so")
+W.in_vehicle = nil
+tick(40)
+for _, e in W.garage_msgs do if e.name == "vise-parq:spots" then spots = e.payload end end
+check(spots ~= nil and spots.g == 0 and spots.on == true and spots.car == false, "got out there: still at the spots, no longer in a car")
 local held = nil
 for _, e in W.garage_msgs do if e.name == "vise-parq:held" then held = e.payload.s end end
 check(type(held) == "string" and #string.split(held, ";") > 100, "the bays to keep free sent to the plugin")
@@ -599,7 +619,7 @@ local function heard(f: () -> ()): string?
     f()
     return if #W.sounds > n then W.sounds[n + 1] else nil
 end
-check(heard(function() press("B") end) == "lib/vise_parq_back.wav", "back has its own sound")
+check(heard(function() press("B") end) == "@/assets/vise_parq_back.wav", "back has its own sound")
 
 -- 8b. the game's days: changing and special offers follow the date, a special offer is announced by message
 local function date_of(n: number): { number }
@@ -683,6 +703,39 @@ local px, py, pz = W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z
 W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = sb.x, sb.y, sb.z
 tick(6)
 check(string.find(W.objectives[#W.objectives], "Special offer", 1, true) ~= nil, "a bay of the special offer says so: " .. tostring(W.objectives[#W.objectives]))
+-- the app: a golden star behind the name of that car park, on its page and in the Buy list, only while the offer is on
+do
+    W.phone_open, W.launches = true, 1
+    tick(3)
+    press("A") -- past the start screen
+    tick(12)
+    local function after_name(): boolean
+        for i, t in W.frame do
+            if string.find(t, Core.PARKS[sb.park].name, 1, true) then return W.frame[i + 1] == "star" end
+        end
+        return false
+    end
+    local function stars(): number
+        local n = 0
+        for _, t in W.frame do if t == "star" then n += 1 end end
+        return n
+    end
+    check(after_name() and stars() == 1, "a star behind the car park's name on its page: " .. table.concat(W.frame, "|"))
+    dump("8_star_park")
+    press("B")
+    tick(14)
+    check(after_name() and stars() == 1, "a star behind its name in the Buy list, and only there: " .. table.concat(W.frame, "|"))
+    dump("8_star_list")
+    local on_next = next(Core.specials(77, base + (last_n :: number) + 1)) ~= nil
+    W.date = date_of((last_n :: number) + 1)
+    tick(80)
+    check(on_next or stars() == 0, "no star once the offer is over")
+    press("B")
+    press("B")
+    W.phone_open = false
+    W.date = date_of(start_n :: number)
+    tick(6)
+end
 W.ents[PLAYER].x, W.ents[PLAYER].y, W.ents[PLAYER].z = px, py, pz
 tick(6)
 W.date = nil
@@ -699,7 +752,7 @@ for p = 1, #Core.PARKS do
 end
 local tb = Core.bay(tk :: string) :: any
 for _, f in W.listeners["vise-parq:garage"] or {} do
-    f({ ready = true, owned = "", taken = string.format("%.1f,%.1f,%.1f;", tb.x, tb.y, tb.z) })
+    f({ ready = true, owned = "", taken = string.format("%.1f,%.1f,%.1f;", tb.x, tb.y, tb.z), old = "plugins\\vise-plate.asi" })
 end
 tick(2)
 local said_taken = false
@@ -709,6 +762,65 @@ W.phone_open = true
 W.launches = 1
 tick(3)
 check(shows("splash") or shows("My spots") or shows("Buy"), "Parq stays on with another garage mod")
+local said_old = false
+for _, l in W.logs do if string.find(l, "old Parq files beside the package", 1, true) then said_old = true end end
+check(said_old, "old Parq files beside the package are said in the log")
+local saw_old = false
+for _ = 1, 80 do tick(1) if shows("Delete the old Parq files") then saw_old = true break end end
+check(saw_old, "the app says which old Parq files to delete")
+-- 10. A save editor wrote the story save anew without Parq's part: the copy in scripts\.data brings the bays back
+check(Core.backup_list(W.store.backup) [1] == nil, "no copy left of bays you sold")
+local before = Core.decode_save(nil, 1)
+before.seed = 4242
+for i = 1, 2 do table.insert(before.bays, { key = Core.bays(tp :: number)[i].key, paid = 20000, plate_on = true, g = 0, s = i - 1 }) end
+W.gen += 1
+W.payload = Core.encode_save(before) -- a story save with bays (from an older Parq too): a copy is made at once
+tick(3)
+check(Core.backup_list(W.store.backup)[1] ~= nil and Core.backup_list(W.store.backup)[1].seed == 4242, "a copy of the bays beside the saves")
+W.phone_open = false
+tick(2)
+W.gen += 1
+W.payload = nil
+tick(3)
+W.phone_open = true
+W.launches = 1
+tick(3)
+press("A") -- past the start screen
+local saw_restore = false
+for _ = 1, 20 do tick(1) if shows("This save has none of your Parq bays") then saw_restore = true break end end
+check(saw_restore and shows("Bring back your bays (" .. #before.bays .. ")") and shows("Start fresh here"), "the app offers the bays back")
+press("A")
+tick(3)
+local back = Core.decode_save(W.payload, 1)
+check(back.seed == before.seed and #back.bays == #before.bays and back.bays[1].key == before.bays[1].key,
+    "the bays and the seed are back in the story save")
+check(not shows("This save has none"), "the offer is gone once taken")
+-- a load with slow ticks, many bays of yours and 200 car slots of another garage mod; the day changes, the Buy page is open
+do
+    W.phone_open = false
+    tick(3)
+    local full = Core.decode_save(nil, 1)
+    full.seed = 987654321
+    for i = 1, 60 do table.insert(full.bays, { key = Core.bays(1 + (i - 1) % 16)[1 + (i - 1) // 16].key, paid = 20000, plate_on = true, g = (i - 1) % 16, s = (i - 1) // 16 }) end
+    local taken = {}
+    for i = 1, 200 do table.insert(taken, string.format("%.1f,%.1f,%.1f;", i * 31, i * -17, 5)) end
+    table.insert(W.answers, { name = "vise-parq:garage", payload = { ready = 16, owned = 16, taken = table.concat(taken) } })
+    W.steps, W.dt = 0, 0.6
+    W.gen += 1
+    W.payload = Core.encode_save(full)
+    W.date = { 2019, 8, 7 }
+    tick(40)
+    W.date = { 2019, 8, 8 }
+    tick(4)
+    W.phone_open, W.launches = true, 1
+    tick(30)
+    press("DPAD_RIGHT")
+    W.date = { 2019, 8, 9 }
+    tick(12)
+    W.dt = nil
+    check(W.steps == nil or W.steps < 60000, "no tick near VISE's limit of 120000 steps: " .. tostring(W.steps))
+    if STEPS then print("most steps in a tick: " .. W.steps) end
+end
 for _, f in v.unloads do f("reload") end
 check(W.gens_on > 0, "bays let go on unload")
 

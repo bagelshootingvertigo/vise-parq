@@ -1,4 +1,4 @@
-// vise-plate 0.2.1 (TEST): reads a car's own number plate for our parking sign: its text and which plate type
+// vise-plate 0.2.2 (TEST): reads a car's own number plate for our parking sign: its text and which plate type
 // (pictures) it has. Title 1.0.2.1 (game_scarlett_master.exe) only.
 //
 // The game keeps a car's plate in the car's draw data: c16(entity) -> owner (tagged) -> shader instance;
@@ -19,6 +19,7 @@
 #endif
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +29,7 @@
 namespace {
 
 constexpr const char* kPluginName = "vise-plate";
-constexpr const char* kPluginVersion = "0.2.1";
+constexpr const char* kPluginVersion = "0.2.2";
 
 constexpr DWORD kImageSize = 0x0B06D000u;
 constexpr DWORD kTimestamp = 0x6AF783D4u;
@@ -189,9 +190,11 @@ std::string hx(uintptr_t v)
 
 const HostEvents* events_of(const vise_host_api_v1* host)
 {
-    if (host == nullptr || host->abi_minor < 3 || host->size < sizeof(vise_host_api_v1) + sizeof(HostEvents))
+    // the host's is_menu_open .. emit_event, in this order inside vise_host_api_v1 (ABI 1.3 and newer)
+    if (host == nullptr || host->abi_minor < 3 || host->size < offsetof(vise_host_api_v1, emit_event) + sizeof(void*))
         return nullptr;
-    const auto* ev = reinterpret_cast<const HostEvents*>(reinterpret_cast<const char*>(host) + sizeof(vise_host_api_v1));
+    static_assert(offsetof(vise_host_api_v1, emit_event) - offsetof(vise_host_api_v1, is_menu_open) == 4 * sizeof(void*));
+    const auto* ev = reinterpret_cast<const HostEvents*>(&host->is_menu_open);
     return (ev->subscribe_event && ev->unsubscribe_event && ev->emit_event) ? ev : nullptr;
 }
 

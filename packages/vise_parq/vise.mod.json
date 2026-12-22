@@ -1,0 +1,9 @@
+{
+  "schema": "vise.mod.v1",
+  "id": "vise_parq",
+  "name": "Parq",
+  "version": "0.4.0-alpha",
+  "entry": "scripts/vise_parq.luau",
+  "plugins": ["plugins/vise-plate.asi", "plugins/vise-parq-sms.asi"],
+  "load_order": 0
+}

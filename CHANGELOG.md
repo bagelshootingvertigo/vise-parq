@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0-alpha
+
+### New
+
+- **Cars are kept in your bays:** get out of a car in one of your bays and the game puts it away into the bay's garage at once, with its own message at the top right (`… parked`), as in its own garages. It works with your own cars and with cars you took off the street, and the car is still there after saving and loading. Drive it out and the game says `… removed from parking`; when all your bays in a car park have a car, the game tells you that too.
+- **Your bays survive save editors:** a save editor (such as Save Garage) writes the story save anew and drops Parq's part of it, so your bays and your save's offers were gone. Parq now keeps a copy of your bays beside the saves (`scripts\.data\vise_parq.json`, the last 5 playthroughs). When a story save without Parq's part loads, the app opens on My spots and offers them back with one press, the save's offers included; "Start fresh here" leaves the save without them. The copy starts with this version: bays lost to a save editor before cannot come back.
+- **Golden star for special offers:** a car park with a special offer on now has a golden star behind its name, in the Buy list and on its own page.
+- **Reminder about old files:** when files of an older Parq are left beside the package, the app reminds you to delete them and `vise.log` lists them.
+- **Update guide:** the README and every release now say how to update, with the files to delete when you come from 0.3.9 or older.
+
+### Changes
+
+- **Parq is a VISE package now.** Parq sits in `packages\vise_parq\` (its script, pictures, sounds, `vise-plate` and `vise-parq-sms`), beside the sign and plate models in `mods\stream\addon\`. Only the garage plugin `vise-parq-garage.asi` stays in `plugins\`: VISE loads the plugins of packages after the loose ones, and ViceGarage has to find it there to let Parq's garages go first. Your bays stay: they are kept in the same place as before.
+- **Needs VISE 0.9.5 or newer** (before: 0.8.0).
+- **Special offers on top:** a special offer that is on now stands at the top of the Buy list and of its floor's bays, with a yellow frame round it.
+- **Nothing for sale in the police impound:** Flamingo Lane Parking Deck is a police impound with no way in, so Parq no longer sells bays there (79 car parks with bays for sale). A bay bought there before stays yours and can be sold as usual.
+- `vise.log` says which car the game keeps in which of your bays, for bug reports.
+- New plugin versions: `vise-parq-garage` 0.3.4, `vise-plate` 0.2.2, `vise-parq-sms` 0.2.7.
+- `vise-parq-garage` is closed source from this version on, with its own licence. Everything else of Parq's code stays under the GPL-3.0.
+
+### Bug fixes
+
+- **The app no longer stops working:** with 0.3.9, Parq's app could stop opening some time after a load, with `Luau execution budget exceeded` in `vise.log`. Parq did too much at once, for example after a load or when the game's day changed, and VISE stops a script that does. The work is now spread out and done once per save. The offers themselves stay the same.
+- **No strange cars in your bays:** the game could put cars of another garage out on your bays, frozen and even onto a car parked there.
+- **Cars from your bays drive off:** a car the game kept for you is no longer stuck in place when you get in.
+- Bays of offers that start on a new day are kept free of the game's own parked cars at once (before, only after the next change to your bays).
+- `vise-plate` works with newer VISE versions again.
+
 ## 0.3.9-alpha
 
 - **Messages from Parq in the phone:** the new plugin `vise-parq-sms` 0.2.6 puts Parq into the phone's Messages app as its own conversation (picture, messages, a dot while unread). A new message shows the game's own notification card at the bottom right, with Parq's name, picture and text. It works in every save, without a message of the game before. Each message carries the game's own map pin of its car park: select it to set your waypoint, as in the game's messages. Once the offer is over, the pin says "Map Pin Expired". While a special offer is on, its car park has a Parq blip on the map. Opening the chat marks the messages read and sets no route by itself. Nothing of it goes into the save.

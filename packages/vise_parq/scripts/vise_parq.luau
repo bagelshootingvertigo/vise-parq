@@ -4,16 +4,16 @@
 -- plate of the car you parked in it. Drive there first and look, or buy from anywhere.
 -- Needs VISE 0.8.0 (paying: VISE::_ADD_CASH onto BuckMe), vise-parq-garage (the game garages) and vise-plate (the car's plate on the sign).
 
-local Core = require("vise_parq_core")
+local Core = require("@/vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.3.9"
+local VERSION = "0.4.0"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
 -- One picture (2048 x 1024) holds the word mark, the cards, the pictograms, the stamp and the barrier's 16 frames
 -- (the game holds 16 pictures for every mod together).
-local ART = "lib/vise_parq_art.png"
+local ART = "@/assets/vise_parq_art.png"
 local ART_UV = {
     logo = { 0, 0, 0.3584, 0.27832, 734 / 285 }, -- u0, v0, u1, v1, width / height
     hazard = { 0, 0.28906, 0.5, 0.3125, 1024 / 24 },
@@ -27,11 +27,12 @@ local ART_UV = {
     route = { 0.35547, 0.64844, 0.38672, 0.71094, 1 },
     plate = { 0.390625, 0.64844, 0.421875, 0.71094, 1 },
     tag = { 0.42578, 0.64844, 0.45703, 0.71094, 1 },
+    star = { 0.4609375, 0.6484375, 0.4921875, 0.7109375, 1 },
 }
 local SOUND = {
-    tap = "lib/vise_parq_tap.wav", bought = "lib/vise_parq_bought.wav", sold = "lib/vise_parq_sold.wav",
-    open = "lib/vise_parq_open.wav", back = "lib/vise_parq_back.wav", move = "lib/vise_parq_move.wav",
-    tab = "lib/vise_parq_tab.wav",
+    tap = "@/assets/vise_parq_tap.wav", bought = "@/assets/vise_parq_bought.wav", sold = "@/assets/vise_parq_sold.wav",
+    open = "@/assets/vise_parq_open.wav", back = "@/assets/vise_parq_back.wav", move = "@/assets/vise_parq_move.wav",
+    tab = "@/assets/vise_parq_tab.wav",
 }
 local SPLASH_SECONDS = 1.7
 
@@ -212,16 +213,19 @@ local today = { day = nil :: number?, messages = function() end, pin_style = fun
 end } -- pin_style: Parq's own blip style for the messages' map pins, once the map part below has made it
 local world_reset: () -> () = function() end
 -- car slots of other mods' garages (ViceGarage and the like), from the garage plugin: bays there are not for sale
-local foreign = { text = "", slots = {} :: { { number } } }
+-- old: Parq files left from before the package; backup: the copy of your bays in scripts\.data (Core.backup_put),
+-- restore: what it can bring back into a story save that has none of Parq's part (a save editor dropped it)
+-- spots: the garage whose bays you are at (vise-parq:spots), -1 for none
+-- grid: the slots by the 3 m square they are in; ready: the save's bays for sale are worked out (Core.prepare)
+local foreign = { text = "", slots = {} :: { { number } }, grid = {} :: { [number]: { { number } } }, ready = false, old = "", backup = nil :: string?, restore = nil :: { Core.Backup }?,
+    keep = function() end, spots = -1, car = false, said_at = -100.0 }
 local car_in_bay: (Core.Bay) -> boolean = function(_) return false end
 local car_at: (Core.Bay) -> string? = function(_) return nil end
 local sell_block: (Core.Bay) -> string? = function(_) return nil end
 
-local warm_reset: () -> () = function() end
 local function refresh()
     owned = Core.owned_set(sv)
     table.clear(offers_cache)
-    warm_reset()
 end
 
 local function offers(p: number): { [string]: string }
@@ -231,11 +235,11 @@ local function offers(p: number): { [string]: string }
         if #foreign.slots > 0 then
             for k in o do
                 local b = Core.bay(k)
-                if b then
-                    for _, f in foreign.slots do
-                        if math.abs(f[1] - b.x) < 3 and math.abs(f[2] - b.y) < 3 and math.abs(f[3] - b.z) < 2.5 then
+                local cx, cy = if b then b.x // 3 else 0, if b then b.y // 3 else 0
+                for i = 0, if b then 8 else -1 do -- the slots in the 3 m squares around
+                    for _, f in foreign.grid[(cx + i % 3 - 1) * 100000 + cy + i // 3 - 1] or {} do
+                        if b and math.abs(f[1] - b.x) < 3 and math.abs(f[2] - b.y) < 3 and math.abs(f[3] - b.z) < 2.5 then
                             o[k] = nil
-                            break
                         end
                     end
                 end
@@ -258,6 +262,18 @@ local function buyable(p: number): { [string]: any }
     return s
 end
 
+-- The copy of your bays beside the saves (scripts\.data), for a save editor that drops Parq's part of a story save.
+foreign.keep = function()
+    if foreign.backup == nil then
+        local okb, raw = pcall(vise.storage.get, "backup")
+        foreign.backup = if okb and type(raw) == "string" then raw else ""
+    end
+    local b = Core.backup_put(foreign.backup, sv, today.day)
+    if b ~= foreign.backup and pcall(vise.storage.set, "backup", b) then
+        foreign.backup = b
+    end
+end
+
 local function write_save(): boolean
     local text = Core.encode_save(sv)
     if slot == "save" then
@@ -267,6 +283,7 @@ local function write_save(): boolean
         local ok, set, why = pcall(vise.gameui.save_set, SAVE_NAME, gen, text)
         if ok and set == true then
             dirty = false
+            foreign.keep()
             return true
         end
         log_once("saveset", "could not put the bays into the story save (" .. tostring(if ok then why else set) .. "); will retry")
@@ -315,8 +332,18 @@ local function slot_step()
     slot, gen = "save", g
     today.day = nil -- another save: its day is read again, without messages for what is on already
     sv = Core.decode_save(payload, g * 7919 + math.floor(clock * 1000))
+    foreign.restore = nil
     if payload == nil then
         dirty = true -- a new save: its seed is kept from now on
+        -- or one a save editor wrote anew without Parq's part: the app offers the bays of the copy back
+        foreign.keep() -- (reads the copy; a fresh save with no bays changes nothing in it)
+        local list = Core.backup_list(foreign.backup, sv.seed)
+        if #list > 0 then
+            foreign.restore = list
+            log(string.format("this story save has no Parq part: %d copies of bays to bring back in the app", #list))
+        end
+    elseif #sv.bays > 0 then
+        foreign.keep() -- a save with bays (from an older Parq too): its copy, before anything can drop them
     end
     refresh()
     world_reset()
@@ -1143,6 +1170,7 @@ local function booked_car(g: number, s: number): string?
     return guid_hex(d, 0)
 end
 
+local said_slots = "" -- the slots below as last said
 books_step = function(ped: string)
     local ok, inv = call("INVENTORY::_INVENTORY_GET_INVENTORY_ID_FROM_PED", "h->i32", ped)
     if not ok or type(inv) ~= "number" or inv == 0 or inv == -1 then
@@ -1151,6 +1179,42 @@ books_step = function(ped: string)
     if inv ~= book_inv then
         book_inv = inv
         table.clear(holders)
+    end
+    -- For bug reports: every car slot of the garages your bays use, as the game's books have it, said when it
+    -- changes.
+    do
+        local used: { [number]: { [number]: string } } = {}
+        for _, o in sv.bays do
+            if o.g >= 0 then
+                used[o.g] = used[o.g] or {}
+                used[o.g][o.s] = o.key
+            end
+        end
+        local all = true
+        local lines = {}
+        for g, bays in used do
+            local parts = {}
+            for sl = 0, Core.GARAGE_BAYS - 1 do
+                local id = booked_car(g, sl)
+                if id == nil then
+                    all = false
+                    break
+                end
+                if id ~= "" or bays[sl] then
+                    local k = if id ~= "" then known_cars[kc(id)] else nil
+                    table.insert(parts, string.format("slot %d%s: %s", sl, if bays[sl] then " (bay " .. bays[sl] .. ")" else " (no bay)",
+                        if id == "" then "empty" else id .. (if k then " '" .. k.plate .. "'" else "")))
+                end
+            end
+            table.insert(lines, string.format("garage %d in the game's books: %s", g, table.concat(parts, ", ")))
+        end
+        local text = table.concat(lines, "\n")
+        if all and text ~= said_slots then
+            said_slots = text
+            for _, l in lines do
+                log(l)
+            end
+        end
     end
     for _, o in sv.bays do
         if o.g >= 0 then
@@ -1230,7 +1294,7 @@ local assign_timer = 0.0
 -- wheels still); the car you sit in, in a bay of yours, is let go once.
 local freed: string? = nil
 local function cars_step(ped: string)
-    local _, inveh = call("PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+    local _, inveh = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
     if valid(inveh) then
         local hx = handle_hex(inveh)
         if freed ~= hx then
@@ -1299,7 +1363,7 @@ local function garage_step(np: number?, nd: number, x: number, y: number)
     end
     local park = garage_park
     local lay = Core.garage_layout(sv, car_heading, car_spot)
-    local hk = lay .. "/" .. tostring(sv.seed)
+    local hk = lay .. "/" .. tostring(sv.seed) .. "/" .. tostring(today.day) -- (the offers change with the game's day)
     if hk ~= held_key then
         held_key = hk
         local pts = {}
@@ -1339,6 +1403,45 @@ local function garage_step(np: number?, nd: number, x: number, y: number)
         end
         garage_in = g
     end
+    -- for the garage plugin: at your bays there (within 12 m), and whether in a car
+    local at = -1
+    local ped0 = player_ped()
+    local sat = nil
+    if ped0 then
+        local _, v = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped0, false)
+        sat = v
+    end
+    if g and park then
+        local ped = ped0
+        local _, _, pz = if ped then coords(ped) else nil, nil, nil
+        for _, o in sv.bays do
+            local b = Core.bay(o.key)
+            if b and b.park == park and Core.dist2d(x, y, b.x, b.y) < 12 and (pz == nil or math.abs(pz - b.z) < 3) then
+                at = g
+                break
+            end
+        end
+    end
+    local car = at >= 0 and valid(sat)
+    if at ~= foreign.spots or car ~= foreign.car then
+        if foreign.spots >= 0 and at ~= foreign.spots then
+            emit("vise-parq:spots", { g = foreign.spots, on = false, car = false })
+        end
+        if at >= 0 then
+            emit("vise-parq:spots", { g = at, on = true, car = car })
+        end
+        foreign.spots, foreign.car = at, car
+    end
+    -- said again now and then: a garage plugin loaded anew (a reload while the game runs) knows none of it
+    if clock - foreign.said_at > 5 then
+        foreign.said_at = clock
+        if garage_in then
+            emit("vise-parq:enter", { g = garage_in })
+        end
+        if foreign.spots >= 0 then
+            emit("vise-parq:spots", { g = foreign.spots, on = true, car = foreign.car })
+        end
+    end
 end
 
 do
@@ -1356,9 +1459,21 @@ do
                 for x, y, z in string.gmatch(text, "([%-%d%.]+),([%-%d%.]+),([%-%d%.]+);") do
                     table.insert(list, { tonumber(x) :: number, tonumber(y) :: number, tonumber(z) :: number })
                 end
-                foreign.text, foreign.slots = text, list
+                foreign.text, foreign.slots, foreign.grid = text, list, {}
+                for _, f in list do
+                    local c = f[1] // 3 * 100000 + f[2] // 3
+                    foreign.grid[c] = foreign.grid[c] or {}
+                    table.insert(foreign.grid[c], f)
+                end
                 refresh()
                 log("car slots of other mods' garages: " .. #list)
+            end
+            local old = if type(p.old) == "string" then p.old else ""
+            if old ~= foreign.old then
+                foreign.old = old
+                if old ~= "" then
+                    log("old Parq files beside the package, delete them: " .. old)
+                end
             end
         end)
     end
@@ -1407,7 +1522,7 @@ local function world_step(ped: string)
     sweep_timer -= 0.5
     if sweep_timer <= 0 then
         sweep_timer = 2
-        local _, veh = call("PED::GET_VEHICLE_PED_IS_IN", "h,b->h", ped, false)
+        local _, veh = call("PED::GET_VEHICLE_PED_IS_USING", "h,b->h", ped, false)
         for p in held_parks do
             if Core.dist2d(x, y, Core.PARKS[p].x, Core.PARKS[p].y) < 160 then
                 sweep_park(p, if valid(veh) then veh else nil)
@@ -1650,7 +1765,7 @@ do
     -- Opened: the messages are read. The way there is the pin in the message, as in the game's own.
     local function sms_opened()
         local day = today.day
-        if day == nil then
+        if day == nil or not foreign.ready then
             return
         end
         local list = Core.sms_list(sv.seed, day, owned)
@@ -1681,7 +1796,9 @@ end
 
 -- ------------------------------------------------------------------ the app: pages
 
-type Row = { kind: string, key: string?, park: number?, text: string?, detail: string?, danger: boolean?, badge: string? }
+-- special: a special offer on now (a yellow frame, at the top)
+type Row = { kind: string, key: string?, park: number?, text: string?, detail: string?, danger: boolean?, badge: string?,
+    special: boolean? }
 local app = {
     view = "mine", -- mine, near, park, bay, sell
     tab = "mine",
@@ -1729,13 +1846,23 @@ local function build_rows()
         x, y = px or 0, py or 0
     end
     if app.view == "mine" then
+        if foreign.restore then
+            table.insert(rows, { kind = "head", text = Core.tr("restore_head") })
+            for i, e in foreign.restore do
+                if i <= 3 then
+                    table.insert(rows, { kind = "restore", key = tostring(i), text = Core.tr("restore_row", #e.save.bays),
+                        detail = if e.day > 0 then Core.day_text(e.day) else nil })
+                end
+            end
+            table.insert(rows, { kind = "restore_no", text = Core.tr("restore_no") })
+        end
         for _, g in Core.my_groups(sv, x, y) do
             table.insert(rows, { kind = "head", park = g.park, text = park_name(g.park), detail = Core.format_distance(g.dist) })
             for _, o in g.bays do
                 table.insert(rows, { kind = "mine", key = o.key })
             end
         end
-    elseif app.view == "near" then
+    elseif app.view == "near" and foreign.ready then
         local list = {}
         if summary_at < clock - 5 or summary_n ~= #sv.bays then
             summary_at, summary_n = clock, #sv.bays
@@ -1765,7 +1892,10 @@ local function build_rows()
                     special = e.special })
             end
         end
-        table.sort(list, function(a, b)
+        table.sort(list, function(a, b) -- special offers on now first, then the nearest
+            if a.special ~= b.special then
+                return a.special
+            end
             return a.d < b.d
         end)
         for _, e in list do
@@ -1778,7 +1908,7 @@ local function build_rows()
                 table.insert(parts, Core.tr("kind_limited"))
             end
             table.insert(rows, { kind = "park", park = e.p, text = park_name(e.p), detail = table.concat(parts, "  ·  "),
-                danger = false, key = if e.free > 0 then Core.tr("from", Core.format_price(e.from)) else nil })
+                danger = false, key = if e.free > 0 then Core.tr("from", Core.format_price(e.from)) else nil, special = e.special })
         end
     elseif app.view == "park" then
         local o = offers(app.park)
@@ -1789,11 +1919,18 @@ local function build_rows()
             end
         end
         local buy = buyable(app.park)
+        local at: { [string]: number } = {}
+        for i, b in list do
+            at[b.key] = i + (if o[b.key] == "limited" then 0 else 100000) -- special offers on now first
+        end
+        table.sort(list, function(a, b)
+            return at[a.key] < at[b.key]
+        end)
         for _, b in list do
             local run = Core.run_length(b, o)
             table.insert(rows, { kind = "offer", key = b.key,
                 text = Core.tr("spot", b.no) .. (if run >= 2 then "  ·  " .. Core.tr("side", run) else ""),
-                detail = Core.format_price(Core.price(b, buy)), badge = o[b.key] })
+                detail = Core.format_price(Core.price(b, buy)), badge = o[b.key], special = o[b.key] == "limited" })
         end
         if #list == 0 then
             table.insert(rows, { kind = "head", text = Core.tr("none_floor") })
@@ -1962,6 +2099,24 @@ local function act(r: Row)
         go("sell")
     elseif r.kind == "sell_no" then
         go("bay")
+    elseif r.kind == "restore" then
+        local e = if foreign.restore then foreign.restore[tonumber(r.key) or 0] else nil
+        if e then
+            sv = e.save
+            foreign.restore = nil
+            dirty = true
+            refresh()
+            world_reset()
+            write_save()
+            log(string.format("brought back %d bays (seed %d, day %d) into this story save", #sv.bays, sv.seed, e.day))
+            note(Core.tr("restored", #sv.bays))
+            play("bought")
+            go("mine", false)
+        end
+    elseif r.kind == "restore_no" then
+        foreign.restore = nil
+        log("bays not brought back: this story save starts fresh")
+        go("mine", false)
     elseif r.kind == "sell_yes" then
         local o = owned[r.key :: string]
         if o == nil or paying then
@@ -2181,10 +2336,16 @@ local function open_app()
         log(pad)
     end
     open_where_you_are()
+    if foreign.restore then -- bays to bring back: they come first
+        go("mine")
+    end
     app_open = true
     app.opened_at = clock
     app.splash_until = clock + SPLASH_SECONDS
     app.splash_line = Core.words("tagline", math.random(0, 9999))
+    if foreign.old ~= "" then -- files of an older Parq beside the package: say which, after the splash
+        note_text, note_at, note_until = Core.tr("old_files"), app.splash_until, app.splash_until + 15
+    end
     app.trans_at, app.hl_y, app.bal = -10, -1, -1
     play("open")
     phone.warm = 0
@@ -2322,7 +2483,7 @@ local function app_step()
     if ph and not app_tried and (type(ph.app_poll) == "function" or phone_is_open()) then
         app_tried = true
         local icon: any = nil
-        local okp, k = pcall(vise.gameui.picture_load, "lib/vise_parq_icon.png", "vise_parq_icon")
+        local okp, k = pcall(vise.gameui.picture_load, "@/assets/vise_parq_icon.png", "vise_parq_icon")
         if okp and type(k) == "string" then
             icon = k
         end
@@ -2418,6 +2579,12 @@ local function icon(name: string, x: number, y: number, size: number, c: any)
     art_draw(name, x, y, size, size, c)
 end
 local test_text: any = (vise :: any).test_text
+local function star(x: number, y: number, size: number)
+    if test_text then
+        test_text("star")
+    end
+    icon("star", x, y, size, C.blue)
+end
 
 local function T(s: string, x: number, y: number, o: any): (number, number)
     if test_text then
@@ -2615,7 +2782,7 @@ end
 -- Each row as a card of the game's apps (its height has the gap under it); the chosen one gets the light ring.
 local GAP = 10
 local ROW_H = { head = 58, mine = 112, park = 128, offer = 84, route = 84, plate = 84, sell = 84, buy = 84, sell_yes = 84,
-    buy_no = 70, sell_no = 70 }
+    buy_no = 70, sell_no = 70, restore = 84, restore_no = 70 }
 local function draw_row(r: Row, x: number, y: number, w: number, h: number, s: number)
     local mid = y + h / 2
     if r.kind == "mine" then
@@ -2634,7 +2801,11 @@ local function draw_row(r: Row, x: number, y: number, w: number, h: number, s: n
         card(x, y, w, h, C.card)
         local top = y + h * 0.5
         icon("psign", x + 20 * s, y + 18 * s, 30 * s, C.blue)
-        T(r.text or "", x + 62 * s, y + 18 * s, { size = 27 * s, face = "bold", color = C.ink, max_width = w - 84 * s })
+        local tw = T(r.text or "", x + 62 * s, y + 18 * s, { size = 27 * s, face = "bold", color = C.ink,
+            max_width = w - (if r.special then 126 else 84) * s }) or 0
+        if r.special then -- a golden star behind the name: a special offer is on there
+            star(x + 72 * s + tw, y + 17 * s, 32 * s)
+        end
         Draw.rect(x + 20 * s, top, w - 40 * s, math.max(1, 1.5 * s), C.line)
         local rw = 0
         if r.key then
@@ -2648,7 +2819,7 @@ local function draw_row(r: Row, x: number, y: number, w: number, h: number, s: n
         local label = if r.kind == "buy" then Core.tr("buy_now") .. (if r.detail then "  ·  " .. r.detail else "")
             else Core.tr("sell")
         T(label, x + w / 2, mid - 15 * s, { size = 28 * s, face = "bold", color = C.dark, align = "center", max_width = w - 40 * s })
-    elseif r.kind == "buy_no" or r.kind == "sell_no" then
+    elseif r.kind == "buy_no" or r.kind == "sell_no" or r.kind == "restore_no" then
         T(r.text or "", x + w / 2, mid - 15 * s, { size = 28 * s, face = "bold", color = C.muted, align = "center" })
     else
         card(x, y, w, h, C.card)
@@ -2675,6 +2846,9 @@ local function draw_row(r: Row, x: number, y: number, w: number, h: number, s: n
         end
         T(r.text or "", tx, mid - 15 * s, { size = 28 * s, face = "bold", color = if r.danger then C.red else C.ink,
             max_width = x + w - tx - 30 * s - rw })
+    end
+    if r.special then -- a special offer on now: Parq's yellow round the card
+        ring(x, y, w, h, C.blue)
     end
 end
 
@@ -2734,9 +2908,13 @@ local function draw_list(X: number, Y: number, W: number, bottom: number, s: num
 end
 
 -- A page's title, as the game's apps write it: bold, the line under it quieter.
-local function draw_header(X: number, Y: number, W: number, s: number, title: string, sub: string?, _has_back: boolean): number
+local function draw_header(X: number, Y: number, W: number, s: number, title: string, sub: string?, special: boolean): number
     local top = Y + 44 * s
-    T(title, X + 30 * s, top, { size = 34 * s, face = "bold", color = C.ink, max_width = W - 60 * s })
+    local tw = T(title, X + 30 * s, top, { size = 34 * s, face = "bold", color = C.ink,
+        max_width = W - (if special then 112 else 60) * s }) or 0
+    if special then
+        star(X + 42 * s + tw, top - 1 * s, 40 * s)
+    end
     if sub and sub ~= "" then
         T(sub, X + 30 * s, top + 46 * s, { size = 22 * s, color = C.muted, max_width = W - 60 * s })
         return top + 86 * s
@@ -2879,13 +3057,14 @@ local function draw_content(X: number, Y: number, W: number, H: number)
         Draw.set_alpha(base)
     elseif app.view == "park" or app.view == "buy" then
         local park = Core.PARKS[app.park]
-        local free = 0
-        for _ in offers(app.park) do
+        local free, special = 0, false
+        for _, kind in offers(app.park) do
             free += 1
+            special = special or kind == "limited"
         end
         local m = shown_money()
         local y = draw_header(X, Y, W, s, park_name(app.park), Core.tr("free", free)
-            .. (if m then "  ·  " .. Core.format_price(m) else ""), true)
+            .. (if m then "  ·  " .. Core.format_price(m) else ""), special)
         local chosen: string? = nil
         if app.view == "buy" then
             chosen = app.bay
@@ -2932,7 +3111,7 @@ local function draw_content(X: number, Y: number, W: number, H: number)
             go("mine")
             return
         end
-        local y = draw_header(X, Y, W, s, Core.tr("spot", b.no), nil, true)
+        local y = draw_header(X, Y, W, s, Core.tr("spot", b.no), nil, false)
         if app.view == "sell" then
             y = draw_listing(X, y, W, s, o, b, Core.tr("sell_ask", Core.format_price(Core.sell_price(o.paid))), C.red)
         else
@@ -3019,8 +3198,8 @@ local marker_list: { Core.Bay } = {}
 -- the parent style of ours: BLIP_STYLE_PERSONAL_VEHICLE (0xD5287ECC)
 -- two pictures: grey = for sale, teal = yours
 local blip_kinds = {
-    sale = { image = "lib/vise_parq_blip_sale.png", style = nil :: number?, sprite = nil :: number?, tried = false },
-    mine = { image = "lib/vise_parq_blip_mine.png", style = nil :: number?, sprite = nil :: number?, tried = false },
+    sale = { image = "vise_parq/assets/vise_parq_blip_sale.png", style = nil :: number?, sprite = nil :: number?, tried = false },
+    mine = { image = "vise_parq/assets/vise_parq_blip_mine.png", style = nil :: number?, sprite = nil :: number?, tried = false },
 }
 local bay_blips: { [string]: { id: number, kind: string } } = {} -- bay key -> its blip
 local map_state = { row = nil :: number?, tried = false } -- the pause map's filter row "Parq" both kinds are listed under
@@ -3033,7 +3212,7 @@ local function blip_style(kind: string): number
         local map = if type(vise.gameui) == "table" then (vise.gameui :: any).map else nil
         if not map_state.tried and type(map) == "table" and type(map.row_add) == "function" then
             map_state.tried = true
-            local okr, row, whyr = pcall(map.row_add, "Parq", { label = "Parq", image = "lib/vise_parq_map.png", glyph = true })
+            local okr, row, whyr = pcall(map.row_add, "Parq", { label = "Parq", image = "vise_parq/assets/vise_parq_map.png", glyph = true })
             if okr and type(row) == "number" and row ~= 0 then
                 map_state.row = row
             else
@@ -3181,10 +3360,6 @@ end
 -- ------------------------------------------------------------------ tick
 
 local turns = { shown = 0, rebuild = 0.0 } -- which sign is worked on this tick; when the open page is built again
-local warm_at = 1
-warm_reset = function()
-    warm_at = 1
-end
 vise.on_tick(function(dt: number)
     if type(dt) ~= "number" or dt ~= dt or dt < 0 then
         return
@@ -3198,22 +3373,19 @@ vise.on_tick(function(dt: number)
         return
     end
     slot_step()
-    -- the car parks' bays and offers are worked out a few a tick after a load, not all at once
-    if warm_at <= #Core.PARKS then
-        for _ = 1, 3 do
-            if warm_at <= #Core.PARKS then
-                Core.bays(warm_at)
-                offers(warm_at)
-                warm_at += 1
-            end
-        end
+    -- the car parks' bays and what is for sale there are worked out a few a tick after a load, not all at once: VISE
+    -- stops a script that does too much in one tick. Until then nothing below asks for all of them.
+    local was_ready = foreign.ready
+    foreign.ready = Core.prepare(sv.seed, 3)
+    if foreign.ready and not was_ready then
+        summary_at, turns.rebuild = -1e9, 0
     end
     language_step(dt)
     paying_step()
     route_step(ped)
     app_step()
     world_timer += dt
-    if world_timer >= 0.5 then
+    if world_timer >= 0.5 and foreign.ready then
         world_timer = 0
         world_step(ped)
         markers_update(ped)

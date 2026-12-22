@@ -3,7 +3,7 @@
 -- plates[key] = { model (sign add-on), font, colour (letter style), tile (in vise_parq_plates.png, 8 a row,
 --   256 x 128 each), fill, rim (letter colours 0xRRGGBB, rim -1 = none) }; glyphs[font .. char .. style] = model
 return {
-    atlas = { file = "lib/vise_parq_plates.png", w = 2048, h = 1536, tile_w = 256, tile_h = 128, per_row = 8 },
+    atlas = { file = "@/assets/vise_parq_plates.png", w = 2048, h = 1536, tile_w = 256, tile_h = 128, per_row = 8 },
     plates = {
         ["00D21BBE68270D87"] = { model = "0x62B9300B775259C4", font = "1", colour = "97754CC3", tile = 0, fill = 0x164016, rim = 0xF5F5F5 },
         ["01F73A84FCF741D8"] = { model = "0x198B45BEE466D811", font = "1", colour = "F7A36823", tile = 1, fill = 0x1C401C, rim = 0xF5F5F5 },

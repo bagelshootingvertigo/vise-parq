@@ -40,7 +40,7 @@
 namespace {
 
 constexpr const char* kName = "vise-parq-sms";
-constexpr const char* kVersion = "0.2.6";
+constexpr const char* kVersion = "0.2.7";
 constexpr uint32_t kBuild = 1794606036;  // COFF timestamp of game_scarlett_master.exe 1.0.2.1
 
 // ---- the game (1.0.2.1), each function checked by its first bytes

@@ -2,9 +2,9 @@
 -- vise_parq_core: everything of Parq that needs no game: the car parks and their bays, which bays are for
 -- sale and what they cost, the save, the words in every language. Tested offline (tests/core_test.luau).
 
-local Parks = require("vise_parq_parks")
-local Plates = require("vise_parq_plates")
-local Words = require("vise_parq_words")
+local Parks = require("@/vise_parq_parks")
+local Plates = require("@/vise_parq_plates")
+local Words = require("@/vise_parq_words")
 
 local Core = {}
 Core.PARKS = Parks :: { any }
@@ -185,14 +185,20 @@ local function kind_of(p: number, f: number, g: number, seed: number, size: numb
     return if roll < ALWAYS_SHARE then "always" else "rotating"
 end
 
-export type Group = { id: string, park: number, floor: number, kind: string, keys: { string } }
+export type Group = { id: string, park: number, floor: number, kind: string, keys: { string }, h: number? }
+
+-- Car parks in the game's list that a player cannot use: Parq sells nothing there. They stay in the list, so the
+-- numbers of the others (and the bays kept in saves) do not change; a bay bought there before stays yours.
+Core.CLOSED = {
+    ["Flamingo Lane Parking Deck"] = "police impound, no way in",
+} :: { [string]: string }
 
 -- The pool of a car park as its groups. `seed` changes the whole pool (the save keeps it). Some floors have none,
 -- some 1, 2 or 3 side by side (sometimes two such groups), dear car parks also whole sections.
-function Core.pool_groups(p: number, seed: number): { Group }
+local function make_groups(p: number, seed: number): { Group }
     local park = Parks[p]
     local out: { Group } = {}
-    if not park then
+    if not park or Core.CLOSED[park.name] then
         return out
     end
     local taken: { [string]: boolean } = {}
@@ -257,6 +263,36 @@ function Core.pool_groups(p: number, seed: number): { Group }
     return out
 end
 
+-- Worked out once per car park and seed, and kept (for one seed: the story save's). All of them at once are too much for
+-- one tick of VISE, which stops a script that takes too long: the app has Core.prepare do a few a tick first.
+local pools = { seed = nil :: number?, done = 0, of = {} :: { [number]: { Group } } }
+function Core.pool_groups(p: number, seed: number): { Group }
+    if pools.seed ~= seed then
+        pools.seed, pools.done, pools.of = seed, 0, {}
+    end
+    local g = pools.of[p]
+    if g == nil then
+        g = make_groups(p, seed)
+        pools.of[p] = g
+    end
+    return g
+end
+-- The next `count` car parks of that seed; true once all are there.
+function Core.prepare(seed: number, count: number): boolean
+    if pools.seed ~= seed then
+        pools.seed, pools.done, pools.of = seed, 0, {}
+    end
+    for _ = 1, count do
+        if pools.done >= #Parks then
+            break
+        end
+        pools.done += 1
+        Core.bays(pools.done)
+        Core.pool_groups(pools.done, seed)
+    end
+    return pools.done >= #Parks
+end
+
 -- The pool of a car park: bay key -> its kind.
 function Core.pool(p: number, seed: number): { [string]: string }
     local out: { [string]: string } = {}
@@ -281,6 +317,19 @@ function Core.day_number(year: number, month0: number, day: number): number
     return math.max(0, era * 146097 + doe - 719468 - 16436)
 end
 
+-- The other way: "2019-09-04" for a day number.
+function Core.day_text(n: number): string
+    local z = math.floor(n) + 16436 + 719468
+    local era = z // 146097
+    local doe = z - era * 146097
+    local yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    local doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    local mp = (5 * doy + 2) // 153
+    local dd = doy - (153 * mp + 2) // 5 + 1
+    local mm = if mp < 10 then mp + 3 else mp - 9
+    return string.format("%04d-%02d-%02d", yoe + era * 400 + (if mm <= 2 then 1 else 0), mm, dd)
+end
+
 local function between(rand: () -> number, r: { number }): number
     return r[1] + math.floor(rand() * (r[2] - r[1] + 1))
 end
@@ -288,60 +337,66 @@ end
 -- Who is on when: worked out once per seed and day for all car parks.
 export type Window = { start: number, last: number }
 type Plan = { seed: number, day: number, groups: { Group }, on: { [string]: Window } }
-local plan: Plan? = nil
+local plans = { seed = nil :: number?, days = {} :: { [number]: Plan }, n = 0, groups = {} :: { Group }, limited = {} :: { Group },
+    windows = {} :: { { group: Group, start: number, last: number } }, t = -1, prev = 0, rand = nil :: (() -> number)? }
 
 local function plan_for(seed: number, day: number): Plan
-    if plan and plan.seed == seed and plan.day == day then
-        return plan
-    end
-    local groups: { Group }
-    if plan and plan.seed == seed then
-        groups = plan.groups
-    else
-        groups = {}
+    if plans.seed ~= seed then
+        plans.seed, plans.days, plans.n = seed, {}, 0
+        plans.groups, plans.limited, plans.windows, plans.t, plans.prev = {}, {}, {}, -1, 0
+        plans.rand = rng(mix32(seed, 0x2545F491, 0x6C8E9CF5))
         for p in Parks do
             for _, g in Core.pool_groups(p, seed) do
-                table.insert(groups, g)
+                table.insert(plans.groups, g)
+                if g.kind == "limited" then
+                    table.insert(plans.limited, g)
+                end
             end
         end
     end
+    local known = plans.days[day]
+    if known then
+        return known
+    end
+    local groups, limited, windows = plans.groups, plans.limited, plans.windows
     local on: { [string]: Window } = {}
-    -- special offers: one at a time, each a limited group picked by the seed
-    local limited: { Group } = {}
-    for _, g in groups do
-        if g.kind == "limited" then
-            table.insert(limited, g)
-        end
-    end
-    if #limited > 0 then -- a few hundred steps from 2015 on: cheap
-        local rand = rng(mix32(seed, 0x2545F491, 0x6C8E9CF5))
-        local t, prev = -1, 0 -- t: the last day of the one before
-        while true do
-            local start = t + between(rand, LIMITED_GAP) + 1
-            if start > day then
-                break
-            end
+    -- special offers: one at a time, each a limited group picked by the seed. The list of them grows up to the day
+    -- asked for (a few hundred from 2015 on) and is kept.
+    if #limited > 0 then
+        local rand = plans.rand :: () -> number
+        while #windows == 0 or windows[#windows].last < day do
+            local start = plans.t + between(rand, LIMITED_GAP) + 1
             local last = start + between(rand, LIMITED_DAYS) - 1
             local i = 1 + math.floor(rand() * #limited)
-            if i == prev then
+            if i == plans.prev then
                 i = i % #limited + 1
             end
-            prev = i
-            if last >= day then
-                on[limited[i].id] = { start = start, last = last }
+            plans.prev, plans.t = i, last
+            table.insert(windows, { group = limited[i], start = start, last = last })
+        end
+        for i = #windows, 1, -1 do
+            local w = windows[i]
+            if w.last < day then
                 break
             end
-            t = last
+            if w.start <= day then
+                on[w.group.id] = { start = w.start, last = w.last }
+                break
+            end
         end
     end
     -- changing offers: each on its own cycle, there for a new number of days each time round
     for _, g in groups do
         if g.kind == "rotating" then
-            local h = 2166136261
-            for i = 1, #g.id do
-                h = mix32(bit32.bxor(h, string.byte(g.id, i)), 16777619, 0)
+            local h = g.h
+            if h == nil then
+                h = 2166136261
+                for i = 1, #g.id do
+                    h = mix32(bit32.bxor(h, string.byte(g.id, i)), 16777619, 0)
+                end
+                h = mix32(h, 0x9E3779B1, mix32(seed, 0x7FEB352D, 0x846CA68B))
+                g.h = h
             end
-            h = mix32(h, 0x9E3779B1, mix32(seed, 0x7FEB352D, 0x846CA68B))
             local cycle = ROTATING_CYCLE[1] + h % (ROTATING_CYCLE[2] - ROTATING_CYCLE[1] + 1)
             local phase = (h // 64) % cycle
             local round = (day + phase) // cycle
@@ -353,8 +408,13 @@ local function plan_for(seed: number, day: number): Plan
             end
         end
     end
-    plan = { seed = seed, day = day, groups = groups, on = on }
-    return plan :: Plan
+    if plans.n >= 16 then -- a week for the messages, and the days that pass while you play
+        plans.days, plans.n = {}, 0
+    end
+    local made: Plan = { seed = seed, day = day, groups = groups, on = on }
+    plans.days[day] = made
+    plans.n += 1
+    return made
 end
 
 -- The special offers on that day: group id -> its group and window (for the messages and the list).
@@ -588,6 +648,39 @@ local function park_of(key: string): number
     return tonumber(string.match(key, "^(%d+):")) or 0
 end
 
+-- A copy of your bays beside the story saves (scripts\.data), one line a playthrough (its seed), the newest first:
+-- "seed|day|save". A save editor that writes the story save anew drops Parq's part of it (and ViceGarage's own file
+-- stays): then the app offers these back.
+Core.BACKUPS = 5
+-- (No bays: the playthrough's line goes, so nothing you sold comes back.)
+function Core.backup_put(text: string?, sv: Save, day: number?): string
+    local out = {}
+    if #sv.bays > 0 then
+        out[1] = string.format("%d|%d|%s", math.floor(sv.seed), math.floor(day or 0), Core.encode_save(sv))
+    end
+    for line in string.gmatch(text or "", "[^\n]+") do
+        local seed = string.match(line, "^(%d+)|%d+|")
+        if seed and tonumber(seed) ~= math.floor(sv.seed) and #out < Core.BACKUPS then
+            table.insert(out, line)
+        end
+    end
+    return table.concat(out, "\n")
+end
+export type Backup = { seed: number, day: number, save: Save }
+function Core.backup_list(text: string?, but_seed: number?): { Backup }
+    local out = {}
+    for line in string.gmatch(text or "", "[^\n]+") do
+        local seed, day, blob = string.match(line, "^(%d+)|(%d+)|(.+)$")
+        if seed and tonumber(seed) ~= but_seed then
+            local sv = Core.decode_save(blob)
+            if #sv.bays > 0 then
+                table.insert(out, { seed = sv.seed, day = tonumber(day) :: number, save = sv })
+            end
+        end
+    end
+    return out
+end
+
 -- Where a new bay of `key` goes: its car park's garage (a free one when the player has no bay there yet) and the
 -- lowest free slot in it. nil and why ("parks": bays in too many car parks, "park_full": this one is full).
 function Core.place_for(sv: Save, key: string): (number?, number?, string?)
@@ -819,6 +912,8 @@ Core.LANGS = {
         garage_parks = "Your spots are in the most car parks there can be",
         garage_full = "This car park has the most spots there can be",
         sell_car = "A car stands there: take it out first",
+        old_files = "Delete the old Parq files in plugins\\ and scripts\\ (list in vise.log)",
+        restore_head = "This save has none of your Parq bays (a save editor?)", restore_row = "Bring back your bays (%d)", restore_no = "Start fresh here", restored = "Your bays are back (%d)",
         sell_there = "Drive to the car park to sell this spot",
         spots_one = "1 spot",
         you = "You",
@@ -844,6 +939,8 @@ Core.LANGS = {
         garage_parks = "Du hast schon Plätze in so vielen Parkhäusern wie möglich",
         garage_full = "In diesem Parkhaus gehen nicht mehr Plätze",
         sell_car = "Da steht ein Auto: fahr es erst raus",
+        old_files = "Alte Parq-Dateien in plugins\\ und scripts\\ löschen (Liste in vise.log)",
+        restore_head = "In diesem Spielstand fehlen deine Parq-Plätze (Save-Editor?)", restore_row = "Deine Plätze zurückholen (%d)", restore_no = "Hier neu anfangen", restored = "Deine Plätze sind zurück (%d)",
         sell_there = "Fahr zum Parkhaus, um den Platz zu verkaufen",
         spots_one = "1 Platz",
         you = "Du",
@@ -869,6 +966,8 @@ Core.LANGS = {
         garage_parks = "Vos places sont déjà dans le nombre maximal de parkings",
         garage_full = "Ce parking a déjà le nombre maximal de places",
         sell_car = "Une voiture y est garée : sortez-la d'abord",
+        old_files = "Supprimez les anciens fichiers Parq dans plugins\\ et scripts\\ (liste dans vise.log)",
+        restore_head = "Cette sauvegarde n'a pas vos places Parq (éditeur de sauvegarde ?)", restore_row = "Récupérer vos places (%d)", restore_no = "Recommencer ici", restored = "Vos places sont de retour (%d)",
         sell_there = "Rendez-vous au parking pour vendre cette place",
         spots_one = "1 place",
         you = "Vous",
@@ -894,6 +993,8 @@ Core.LANGS = {
         garage_parks = "Ya tienes plazas en el máximo de aparcamientos",
         garage_full = "Este aparcamiento ya tiene el máximo de plazas",
         sell_car = "Hay un coche aparcado: sácalo primero",
+        old_files = "Borra los archivos antiguos de Parq en plugins\\ y scripts\\ (lista en vise.log)",
+        restore_head = "Esta partida no tiene tus plazas de Parq (¿editor de partidas?)", restore_row = "Recuperar tus plazas (%d)", restore_no = "Empezar de cero aquí", restored = "Tus plazas han vuelto (%d)",
         sell_there = "Ve al aparcamiento para vender esta plaza",
         spots_one = "1 plaza",
         you = "Tú",
@@ -919,6 +1020,8 @@ Core.LANGS = {
         garage_parks = "Hai già posti nel numero massimo di parcheggi",
         garage_full = "Questo parcheggio ha già il numero massimo di posti",
         sell_car = "C'è un'auto parcheggiata: portala via prima",
+        old_files = "Elimina i vecchi file di Parq in plugins\\ e scripts\\ (elenco in vise.log)",
+        restore_head = "Questo salvataggio non ha i tuoi posti Parq (editor di salvataggi?)", restore_row = "Recupera i tuoi posti (%d)", restore_no = "Ricomincia da qui", restored = "I tuoi posti sono tornati (%d)",
         sell_there = "Vai al parcheggio per vendere questo posto",
         spots_one = "1 posto",
         you = "Tu",
@@ -944,6 +1047,8 @@ Core.LANGS = {
         garage_parks = "Você já tem vagas no máximo de estacionamentos",
         garage_full = "Este estacionamento já tem o máximo de vagas",
         sell_car = "Há um carro ali: tire-o primeiro",
+        old_files = "Apague os arquivos antigos do Parq em plugins\\ e scripts\\ (lista em vise.log)",
+        restore_head = "Este save não tem as suas vagas do Parq (editor de save?)", restore_row = "Recuperar suas vagas (%d)", restore_no = "Começar do zero aqui", restored = "Suas vagas voltaram (%d)",
         sell_there = "Vá ao estacionamento para vender esta vaga",
         spots_one = "1 vaga",
         you = "Você",
@@ -969,6 +1074,8 @@ Core.LANGS = {
         garage_parks = "Masz już miejsca w maksymalnej liczbie parkingów",
         garage_full = "Ten parking ma już maksymalną liczbę miejsc",
         sell_car = "Stoi tam auto: najpierw je wyprowadź",
+        old_files = "Usuń stare pliki Parq w plugins\\ i scripts\\ (lista w vise.log)",
+        restore_head = "W tym zapisie brak twoich miejsc Parq (edytor zapisów?)", restore_row = "Przywróć swoje miejsca (%d)", restore_no = "Zacznij tu od nowa", restored = "Twoje miejsca wróciły (%d)",
         sell_there = "Jedź na parking, aby sprzedać to miejsce",
         spots_one = "1 miejsce",
         you = "Ty",
@@ -994,6 +1101,8 @@ Core.LANGS = {
         garage_parks = "У вас уже места в максимальном числе парковок",
         garage_full = "На этой парковке уже максимум мест",
         sell_car = "Там стоит машина: сначала уберите её",
+        old_files = "Удалите старые файлы Parq в plugins\\ и scripts\\ (список в vise.log)",
+        restore_head = "В этом сохранении нет ваших мест Parq (редактор сохранений?)", restore_row = "Вернуть ваши места (%d)", restore_no = "Начать здесь заново", restored = "Ваши места вернулись (%d)",
         sell_there = "Приезжайте на парковку, чтобы продать это место",
         spots_one = "1 место",
         you = "Вы",
@@ -1019,6 +1128,8 @@ Core.LANGS = {
         garage_parks = "これ以上の立体駐車場では購入できません",
         garage_full = "この立体駐車場ではこれ以上購入できません",
         sell_car = "車が停まっています。先に出してください",
+        old_files = "plugins\\ と scripts\\ の古いParqファイルを削除してください（一覧は vise.log）",
+        restore_head = "このセーブにParqの駐車枠がありません（セーブエディタ？）", restore_row = "駐車枠を戻す（%d）", restore_no = "ここで最初から", restored = "駐車枠が戻りました（%d）",
         sell_there = "この区画を売るには立体駐車場へ行ってください",
         spots_one = "1枠",
         you = "現在地",
@@ -1044,6 +1155,8 @@ Core.LANGS = {
         garage_parks = "더 많은 주차 빌딩에서는 구매할 수 없습니다",
         garage_full = "이 주차 빌딩에서는 더 이상 구매할 수 없습니다",
         sell_car = "차가 주차되어 있습니다. 먼저 빼 주세요",
+        old_files = "plugins\\ 및 scripts\\의 오래된 Parq 파일을 삭제하세요(목록: vise.log)",
+        restore_head = "이 세이브에 Parq 주차 칸이 없습니다(세이브 에디터?)", restore_row = "주차 칸 되돌리기 (%d)", restore_no = "여기서 새로 시작", restored = "주차 칸이 돌아왔습니다 (%d)",
         sell_there = "이 자리를 팔려면 주차 빌딩으로 가세요",
         spots_one = "1칸",
         you = "나",
@@ -1069,6 +1182,8 @@ Core.LANGS = {
         garage_parks = "车位所在的停车楼数量已达上限",
         garage_full = "此停车楼的车位数量已达上限",
         sell_car = "那里停着一辆车：请先开走",
+        old_files = "请删除 plugins\\ 和 scripts\\ 中的旧 Parq 文件（列表见 vise.log）",
+        restore_head = "此存档中没有你的 Parq 车位（存档编辑器？）", restore_row = "找回你的车位（%d）", restore_no = "在此重新开始", restored = "你的车位已找回（%d）",
         sell_there = "请前往停车楼出售此车位",
         spots_one = "1个车位",
         you = "你",
@@ -1094,6 +1209,8 @@ Core.LANGS = {
         garage_parks = "車位所在的停車樓數量已達上限",
         garage_full = "此停車樓的車位數量已達上限",
         sell_car = "那裡停著一輛車：請先開走",
+        old_files = "請刪除 plugins\\ 和 scripts\\ 中的舊 Parq 檔案（清單見 vise.log）",
+        restore_head = "此存檔中沒有你的 Parq 車位（存檔編輯器？）", restore_row = "找回你的車位（%d）", restore_no = "在此重新開始", restored = "你的車位已找回（%d）",
         sell_there = "請前往停車樓出售此車位",
         spots_one = "1個車位",
         you = "你",

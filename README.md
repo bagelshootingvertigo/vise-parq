@@ -163,10 +163,10 @@ The game must be closed: while it runs, the files are locked.
 5. Start the game through VISE. `vise.log` (next to the runner) should show:
 
    ```
-   vise-parq-garage: loaded 0.3.4 on game build 1.0.2.1
+   vise-parq-garage: loaded 0.3.5 on game build 1.0.2.1
    vise-plate: loaded 0.2.2, title 1.0.2.1 found
    vise-parq-sms: loaded 0.2.8
-   vise_parq: 0.4.1 loaded: 80 car parks
+   vise_parq: 0.4.2 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 
@@ -203,6 +203,9 @@ If old files are left behind, VISE uses the package and skips them, and the app 
 **Errors after an update?** Most come from old and new files mixed. Check that the files above are gone, that `vise.log` shows the versions above, and that VISE is 0.9.5 or newer. If it still fails, open an issue with your `vise.log`.
 
 ### Uninstall
+
+> [!WARNING]
+> **More than 40 registered cars?** The game alone only has room for 40 (both characters' cars and the ones in use); Parq raises that to 400 while it runs. If you start and save without Parq, the cars that find no room are gone. Back up your saves and get down to 40 cars first.
 
 Close the game and delete `bin\packages\vise_parq\`, `bin\plugins\vise-parq-garage.asi` and the `vise_*` models in `bin\mods\stream\addon\`. Saves made with Parq may still hold its garages and cars: if the game acts up, go back to the backup from before Parq.
 

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.2-alpha
+
+### New
+
+- **Room for up to 400 registered cars:** the game itself only has room for 40, counting both characters' cars and the ones in use, and one more is never made. With enough Parq bays you could not fill them all. Parq now raises that to 400 when the game starts.
+- **Full car parks show all their cars:** the game can make only 8 stored cars at once, so in a car park with more of your cars some stayed away until you came back. Parq raises that to 128.
+- **Car delivery app:** the game's list has room for only 32 rows in one place and can crash with more cars than that. Parq raises that to 512.
+
+These limits were first found by the makers and players of [ViceGarage](https://github.com/vicegarage/vicegarage), which raises them too: thank you! With both mods installed, the first one makes the room and the other leaves it.
+
+> **With more than 40 registered cars, don't start the game without Parq (or another mod that makes this room).** The game alone has no room for them, and the cars that find none are gone at the next save. Back up your saves before you remove Parq.
+
+- New plugin version: `vise-parq-garage` 0.3.5. The other plugins are unchanged.
+
 ## 0.4.1-alpha
 
 ### Bug fixes

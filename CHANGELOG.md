@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1-alpha
+
+### Bug fixes
+
+- **No crash in the Messages app after loading again:** when you loaded a story save a second time without restarting the game and then opened the Messages app, the game could crash. The Messages app is a new one after each load, and `vise-parq-sms` still used parts of the old one. It now looks them up again after a load and checks them before each use. If something is not as expected, Parq's messages stay away instead.
+- **Map pins after loading again:** the map pin in Parq's messages did nothing after you loaded a save a second time, so no waypoint could be set. The game takes all map icons away with a load; Parq now sees that and sets them anew, the markers over the bays too.
+- The notification card of a new message is secured the same way, and comes again when the game did not show it (for example because it was still loading).
+- New plugin version: `vise-parq-sms` 0.2.8. The other plugins are unchanged.
+
 ## 0.4.0-alpha
 
 ### New

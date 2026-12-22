@@ -184,8 +184,14 @@ local function native(name: string, sig: string, ...: any): ...any
     if name == "ENTITY::GET_ENTITY_POPULATION_TYPE" then local e = W.ents[a[1]] return if e and e.pop then e.pop else 6 end
     if name == "ENTITY::IS_ENTITY_A_MISSION_ENTITY" then local e = W.ents[a[1]] return e ~= nil and e.pop == 8 end
     if name == "MAP::GET_BLIP_FROM_ENTITY" then return 0 end
-    if name == "MAP::BLIP_ADD_FOR_COORDS" then W.blip_next = (W.blip_next or 0x4000) + 0x101 W.blips = (W.blips or 0) + 1 return W.blip_next end
-    if name == "MAP::REMOVE_BLIP" then buffer.writei32(a[1], 0, 0) W.blips = (W.blips or 0) - 1 W.blips_gone = (W.blips_gone or 0) + 1 return end
+    if name == "MAP::BLIP_ADD_FOR_COORDS" then W.blip_next = (W.blip_next or 0x4000) + 0x101 W.blips = (W.blips or 0) + 1
+        W.blip_at = W.blip_at or {} W.blip_at[W.blip_next] = { a[2], a[3], a[4] } return W.blip_next end
+    if name == "MAP::GET_BLIP_COORDS" then
+        local b = (W.blip_at or {})[a[1]]
+        if b then return b[1], b[2], b[3] end
+        return 0, 0, 0
+    end
+    if name == "MAP::REMOVE_BLIP" then (W.blip_at or {})[buffer.readi32(a[1], 0)] = nil buffer.writei32(a[1], 0, 0) W.blips = (W.blips or 0) - 1 W.blips_gone = (W.blips_gone or 0) + 1 return end
     if name == "VEHICLE::SET_ALL_VEHICLE_GENERATORS_ACTIVE_IN_AREA" then
         if a[7] then W.gens_on += 1 else W.gens_off += 1 end
         return
@@ -667,6 +673,7 @@ tick(6)
 local sp = last_sms()
 check(sp ~= nil and sp.n >= 1 and sp.unread == true and has_sms(sp, "Special offer"), "a message when a special offer starts")
 check(sp ~= nil and sp.preview == sp.m1 and sp.n <= Core.SMS_MAX, "the newest one is the preview")
+check(sp ~= nil and type(sp.load) == "number" and sp.load >= 1, "the message plugin hears which story load it is")
 check(sp ~= nil and type(sp.p1) == "number" and sp.p1 ~= 0 and type(sp.l1) == "number" and sp.x1 == nil, "the message carries the map pin of its car park")
 local routes_before = W.routes
 for _, f in W.listeners["vise-parq:sms-state"] or {} do
@@ -695,6 +702,28 @@ check(expired and (W.blips_gone or 0) >= 1, "after the offer its messages show a
 W.date = date_of(last_n :: number)
 tick(40)
 check(string.find(W.payload or "", ";M", 1, true) ~= nil, "the save keeps how far the messages were read: " .. tostring(W.payload))
+-- a story load takes every blip away: the pins get new ones, and a number that is another's by then is let be
+do
+    local function pin(): number?
+        local p = last_sms()
+        for i = 1, if p then p.n else 0 do if p["p" .. i] then return p["p" .. i] end end
+        return nil
+    end
+    local old = pin() :: number
+    check(old ~= nil and W.blip_at[old] ~= nil, "a pin before the load")
+    W.blip_at = { [old] = { 1, 2, 3 } }
+    W.gen += 1
+    tick(60)
+    local new = pin()
+    check(new ~= nil and new ~= old and W.blip_at[new] ~= nil and last_sms().load == W.gen, "a new map pin after loading a save again")
+    check(W.blip_at[old] ~= nil, "a blip of someone else is not taken away")
+    W.blip_at = {} -- gone a little after the load too
+    tick(60)
+    check(pin() ~= nil and pin() ~= new and W.blip_at[pin()] ~= nil, "and when it goes only after that")
+    local same = pin()
+    tick(60)
+    check(pin() == same, "a pin that is still there stays")
+end
 W.date = date_of(start_n :: number)
 tick(2)
 -- standing in a bay of the special offer: the line at the bottom says what kind of offer it is

@@ -16,7 +16,8 @@
 // event "vise-parq:sms-state" (which game conversation Parq sits above; that the chat was opened).
 //
 // The card: a new unread Parq message also shows the game's own notification card (bottom right), through the
-// game's card queue. Its manager is found once per game start, from the message service the cards subscribe to.
+// game's card queue. Its manager is found from the message service the cards subscribe to, anew after each story load,
+// and looked at again before each card.
 // When the queue is idle the plugin writes one SMS record (Parq's name, text and picture) and asks the queue's tick
 // function to run, as the game does when it queues a card. A record needs its "actions": a box holding a list of
 // (hash, delegate) pairs the card may call (no box crashed the game). Parq's card gets its own, with an empty list,
@@ -40,7 +41,7 @@
 namespace {
 
 constexpr const char* kName = "vise-parq-sms";
-constexpr const char* kVersion = "0.2.7";
+constexpr const char* kVersion = "0.2.8";
 constexpr uint32_t kBuild = 1794606036;  // COFF timestamp of game_scarlett_master.exe 1.0.2.1
 
 // ---- the game (1.0.2.1), each function checked by its first bytes
@@ -261,8 +262,10 @@ bool arrayStore(uint64_t array, uint32_t index, uint64_t value)
         g_arrayStore(reinterpret_cast<void*>(p->a), p->i, reinterpret_cast<void*>(p->v));
     }, &c);
 }
-uint64_t newObject(uint64_t klass)
+uint64_t newObject(uint64_t klass, uint32_t hash)
 {
+    if (!klass || rd<uint32_t>(klass + 0x18) != hash)  // never from a class that is gone
+        return 0;
     struct C {
         uint64_t k;
         void* o;
@@ -346,17 +349,28 @@ const char* inHeap(uint64_t obj, const char* (*fn)(void*), void* user)
 }
 
 // ---- the classes
+// The app's own classes (rows, messages, their parts) come with the app and lie close together; loading a story save
+// again takes the app away and brings a new one, at another place. So they are looked at each time and found anew when
+// the row's class has changed: an object made from a class that is gone crashes the game.
 struct Classes {
     uint64_t wrapper = 0, row = 0, list = 0, message = 0, textPart = 0, pinPart = 0;
+    uint64_t module = 0;  // what the app's own classes belong to
 };
 Classes g_cls;
-bool g_scanned = false;
+uint64_t g_badRow = 0;  // the row class of an app that is not as expected: no Parq there
+constexpr uint32_t kClassHash = 0x18, kClassModule = 0x28, kClassOnes = 0x34;
 
-// The message classes have no object to read them from until a chat is open: they are found once, next to the
-// row's class, as class objects (+0x18 the class hash, +0x34 all ones, a parent and a module pointer).
-uint64_t findClass(uint64_t around, uint32_t hash)
+bool classIs(uint64_t klass, uint32_t hash, uint64_t module)
 {
-    const uint64_t from = around > 0x10000000u ? around - 0x10000000u : 0, to = around + 0x10000000u;
+    return klass && !(klass & 7) && rd<uint32_t>(klass + kClassHash) == hash && !rd<uint64_t>(klass) &&
+           rd<uint32_t>(klass + kClassOnes) == 0xFFFFFFFFu && module && rd<uint64_t>(klass + kClassModule) == module;
+}
+
+// The message classes have no object to read them from until a chat is open: they are found next to the row's class,
+// as class objects (+0x18 the class hash, +0x34 all ones, a parent and the module) of the same module.
+uint64_t findClass(uint64_t around, uint64_t reach, uint32_t hash, uint64_t module)
+{
+    const uint64_t from = around > reach ? around - reach : 0, to = around + reach;
     for (uint64_t a = from; a < to;) {
         MEMORY_BASIC_INFORMATION m{};
         if (!VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m)))
@@ -371,7 +385,7 @@ uint64_t findClass(uint64_t around, uint32_t hash)
                     if (q[6] != hash || q[13] != 0xFFFFFFFFu || q[0] || q[1])
                         continue;
                     const auto* w = reinterpret_cast<const uint64_t*>(p);
-                    if (w[4] && w[5])
+                    if (w[4] && w[5] == module)
                         return p;
                 }
             } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -380,6 +394,11 @@ uint64_t findClass(uint64_t around, uint32_t hash)
         a = end;
     }
     return 0;
+}
+uint64_t findClass(uint64_t around, uint32_t hash, uint64_t module)
+{
+    const uint64_t near4 = findClass(around, 0x400000u, hash, module);  // within 1 MB in every game seen
+    return near4 ? near4 : findClass(around, 0x4000000u, hash, module);
 }
 
 // ---- the app
@@ -451,6 +470,52 @@ bool grow(uint64_t app, uint32_t field, List& l)
     return readList(app, field, l);
 }
 
+// The classes as the app on screen has them now; false: not as expected, nothing is made.
+bool takeClasses(const List& l)
+{
+    uint64_t row = 0, wrapper = 0;
+    for (uint32_t i = 0; i < l.size && !row; i++) {
+        const uint64_t w = wrapperAt(l, i), item = itemAt(l, i);
+        if (classOf(w) == kWrapperClass && classOf(item) == kRowClass && rd<uint32_t>(item + 8 + kRowId) != kParqId) {
+            row = rd<uint64_t>(item);
+            wrapper = rd<uint64_t>(w);
+        }
+    }
+    if (!row || row == g_badRow)
+        return false;
+    const uint64_t module = rd<uint64_t>(row + kClassModule);
+    if (row == g_cls.row && module == g_cls.module && classIs(g_cls.message, kMessageClass, module) &&
+        classIs(g_cls.textPart, kTextPartClass, module) &&
+        (!g_cls.pinPart || classIs(g_cls.pinPart, kPinPartClass, module))) {
+        g_cls.wrapper = wrapper;
+        g_cls.list = rd<uint64_t>(l.list);
+        return true;
+    }
+    const bool again = g_cls.row != 0;
+    g_cls = {};
+    if (!classIs(row, kRowClass, module)) {
+        g_badRow = row;
+        say("the app is not as expected: no Parq messages in it");
+        return false;
+    }
+    Classes c;
+    c.wrapper = wrapper;
+    c.row = row;
+    c.list = rd<uint64_t>(l.list);
+    c.module = module;
+    c.message = findClass(row, kMessageClass, module);
+    c.textPart = findClass(row, kTextPartClass, module);
+    c.pinPart = findClass(row, kPinPartClass, module);
+    say("classes%s: message %s, text part %s, map pin %s", again ? " (a new app after a load)" : "",
+        c.message ? "found" : "NOT found", c.textPart ? "found" : "NOT found", c.pinPart ? "found" : "NOT found");
+    if (!c.message || !c.textPart) {
+        g_badRow = row;
+        return false;
+    }
+    g_cls = c;
+    return true;
+}
+
 // ---- moving rows: an item out at `index`, an item in at the end, each told to the UI as the game's lists do
 bool removeAt(uint64_t app, uint32_t field, uint32_t index, uint64_t& wrapper)
 {
@@ -519,12 +584,12 @@ const char* makeRow(void* u)
         return "rows";
     const uint64_t game = itemAt(l, 0);
     const uint64_t word = rd<uint64_t>(wrapperAt(l, 0) + kWrapperWord);
-    const uint64_t w = newObject(g_cls.wrapper);
+    const uint64_t w = newObject(g_cls.wrapper, kWrapperClass);
     if (!w || !readList(a->app, kRowsField, l) || findOurs(l) >= 0)
         return "wrapper";
     if (!arrayStore(l.items, l.size, w))  // parked past the end: the array keeps it while the row is made
         return "park";
-    const uint64_t row = newObject(g_cls.row);
+    const uint64_t row = newObject(g_cls.row, kRowClass);
     if (!row || !readList(a->app, kRowsField, l))
         return "row";
     const uint64_t parked = wrapperAt(l, l.size);
@@ -666,13 +731,13 @@ const char* makeMessage(void* u)
         return v;
     };
     // each object goes into its (re-read) parent right after it is made: making one may move all the others
-    const uint64_t w = newObject(g_cls.wrapper);
+    const uint64_t w = newObject(g_cls.wrapper, kWrapperClass);
     if (!w)
         return "wrapper";
     if (!arrayStore(view().items, index, w))
         return "park";
     auto parked = [&]() { return wrapperAt(view(), index); };
-    const uint64_t m = newObject(g_cls.message);
+    const uint64_t m = newObject(g_cls.message, kMessageClass);
     if (!m || classOf(parked()) != kWrapperClass)
         return "message";
     wr<uint64_t>(parked() + kWrapperWord, kMessageKind);
@@ -686,7 +751,7 @@ const char* makeMessage(void* u)
         std::memcpy(reinterpret_cast<void*>(m + 8 + 8), f + 8, sizeof(f) - 8);
     }
     auto msg = [&]() { return rd<uint64_t>(parked() + kWrapperItem); };
-    const uint64_t parts = newObject(g_cls.list);
+    const uint64_t parts = newObject(g_cls.list, kListClass);
     if (!parts)
         return "parts";
     storeRef(msg() + 8, parts);
@@ -697,12 +762,12 @@ const char* makeMessage(void* u)
     if (!arr || rd<uint32_t>(arr + kArrayCapacity) != count)
         return "parts array";
     storeRef(partsAt() + kListItems, arr);
-    const uint64_t pw = newObject(g_cls.wrapper);
+    const uint64_t pw = newObject(g_cls.wrapper, kWrapperClass);
     if (!pw || !arrayStore(rd<uint64_t>(partsAt() + kListItems), 0, pw))
         return "part wrapper";
     auto partWrapper = [&]() { return rd<uint64_t>(rd<uint64_t>(partsAt() + kListItems) + kArrayItems); };
     wr<uint64_t>(partWrapper() + kWrapperWord, kTextPartKind);
-    const uint64_t p = newObject(g_cls.textPart);
+    const uint64_t p = newObject(g_cls.textPart, kTextPartClass);
     if (!p)
         return "text part";
     wr<uint32_t>(p + 8, kTextPartKind);
@@ -712,12 +777,12 @@ const char* makeMessage(void* u)
     if (!pinned)
         return nullptr;
     // the map pin, after the text as in the game's messages
-    const uint64_t pw2 = newObject(g_cls.wrapper);
+    const uint64_t pw2 = newObject(g_cls.wrapper, kWrapperClass);
     if (!pw2 || !arrayStore(rd<uint64_t>(partsAt() + kListItems), 1, pw2))
         return "pin wrapper";
     auto pinWrapper = [&]() { return rd<uint64_t>(rd<uint64_t>(partsAt() + kListItems) + kArrayItems + 8); };
     wr<uint64_t>(pinWrapper() + kWrapperWord, kPinPartKind);
-    const uint64_t q = newObject(g_cls.pinPart);
+    const uint64_t q = newObject(g_cls.pinPart, kPinPartClass);
     if (!q)
         return "pin part";
     wr<uint32_t>(q + 8, kPinPartKind);
@@ -815,6 +880,7 @@ constexpr uint32_t kCardMs = 8000;
 constexpr uint32_t kParqMessage = 0x50415251u;  // "PARQ": no game message has it
 
 std::atomic<uint64_t> g_mgr{0};
+uint64_t g_svc = 0;  // the message service it came from; written by the finder before g_mgr
 constexpr uint64_t kActionsType = 0xF5C5846EAC0FC1A0ull;  // the box's class (type hash)
 constexpr uint32_t kActionsBox = 0x35D3C5CBu, kActionsList = 0x21FCF7E0u;
 struct ActionClasses {
@@ -845,19 +911,19 @@ uint64_t managerOf(uint64_t svc)
     return 0;
 }
 
-bool takeActionClasses(uint64_t box)
+bool takeActionClasses(uint64_t box, ActionClasses& act)
 {
     const uint64_t list = rd<uint64_t>(box + 8);
     const uint64_t items = ptr(list) ? rd<uint64_t>(list + kListItems) : 0;
     if (classOf(box) != kActionsBox || classOf(list) != kActionsList || !ptr(items) || !ptr(rd<uint64_t>(items + kArrayClass)))
         return false;
-    g_act = ActionClasses{rd<uint64_t>(box), rd<uint64_t>(list), rd<uint64_t>(items + kArrayClass)};
+    act = ActionClasses{rd<uint64_t>(box), rd<uint64_t>(list), rd<uint64_t>(items + kArrayClass)};
     return true;
 }
 
 // The service lives in the script runtime's memory (the 4 GB the script heaps are cut from): its objects start with
 // their class, which lies outside it and whose +0x10 is the type hash.
-uint64_t findManager()
+uint64_t findManager(uint64_t& service)
 {
     const uint64_t old = glob(kOldBaseRva);
     if (!old)
@@ -867,6 +933,7 @@ uint64_t findManager()
     std::unordered_map<uint64_t, bool> klass;
     std::vector<uint8_t> buf;
     uint64_t found = 0;
+    ActionClasses act;
     for (uint64_t a = arena; a < end; a = reinterpret_cast<uint64_t>(mbi.BaseAddress) + mbi.RegionSize) {
         if (!VirtualQuery(reinterpret_cast<void*>(a), &mbi, sizeof(mbi)))
             break;
@@ -890,37 +957,73 @@ uint64_t findManager()
             if (!it->second)
                 continue;
             if (rd<uint64_t>(v + 0x10) == kActionsType) {
-                if (!g_act.box)
-                    takeActionClasses(base + i);
+                if (!act.box)
+                    takeActionClasses(base + i, act);
                 continue;
             }
-            if (!found)
-                found = managerOf(base + i);
-            if (found && g_act.box)
-                return found;
+            const uint64_t m = managerOf(base + i);
+            if (m && found && m != found)
+                return 0;  // two of them, one left over from before a load: not to be told apart, look again later
+            if (m) {
+                found = m;
+                service = base + i;
+            }
         }
     }
-    return g_act.box ? found : 0;
+    if (!found || !act.box)
+        return 0;
+    g_act = act;
+    return found;
 }
 
-HANDLE g_stop = nullptr, g_finder = nullptr;
+// Is what was found still there? (Nothing is written into a manager that is gone.)
+bool cardsStillThere(uint64_t m)
+{
+    return rd<uint64_t>(rd<uint64_t>(g_svc) + 0x10) == kServiceType && managerOf(g_svc) == m &&
+           rd<uint64_t>(g_act.box + 0x10) == kActionsType && rd<uint32_t>(g_act.box + 0x18) == kActionsBox &&
+           rd<uint32_t>(g_act.list + 0x18) == kActionsList;
+}
+
+HANDLE g_stop = nullptr, g_again = nullptr, g_finder = nullptr;
+std::atomic<uint32_t> g_round{0};  // counts the searches asked for
+
+// The manager is not to be used any more: look for it anew.
+void findCardsAgain()
+{
+    g_mgr.store(0);
+    g_round.fetch_add(1);
+    if (g_again)
+        SetEvent(g_again);
+}
 
 DWORD WINAPI finder(void*)
 {
-    // the cards' program loads with the game world: look every 5 s until it is there
-    for (int tries = 0; tries < 240 && !g_mgr.load(); tries++) {
-        if (WaitForSingleObject(g_stop, 5000) == WAIT_OBJECT_0)
-            return 0;
-        const ULONGLONG t = GetTickCount64();
-        const uint64_t m = findManager();
-        if (m) {
-            g_mgr.store(m);
-            say("notification cards: ready (%llu ms)", GetTickCount64() - t);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    const HANDLE both[2] = {g_stop, g_again};
+    for (;;) {
+        // the cards' program loads with the game world: look every 5 s until it is there
+        const uint32_t round = g_round.load();
+        for (int tries = 0; tries < 240 && !g_mgr.load(); tries++) {
+            if (WaitForSingleObject(g_stop, 5000) == WAIT_OBJECT_0)
+                return 0;
+            const ULONGLONG t = GetTickCount64();
+            uint64_t service = 0;
+            const uint64_t m = findManager(service);
+            if (round != g_round.load())
+                break;  // a story load meanwhile: what was found may be gone
+            if (m) {
+                g_svc = service;
+                g_mgr.store(m);
+                say("notification cards: ready (%llu ms)", GetTickCount64() - t);
+            }
         }
+        if (round != g_round.load())
+            continue;
+        if (!g_mgr.load())
+            say("notification cards: the game's card manager was not found: no cards");
+        if (WaitForMultipleObjects(2, both, FALSE, INFINITE) == WAIT_OBJECT_0)
+            return 0;
     }
-    if (!g_mgr.load())
-        say("notification cards: the game's card manager was not found: no cards");
-    return 0;
 }
 
 bool scheduleTick(uint64_t m, uint32_t ms)
@@ -944,15 +1047,22 @@ struct Card {
     ULONGLONG since = 0;  // 0: none waiting
 };
 Card g_card;
-ULONGLONG g_cardPushed = 0;
+Card g_cardUp;  // the one just put in: it goes in again if it does not come up (the game may still be loading)
+ULONGLONG g_cardPushed = 0, g_cardNotBefore = 0;
 uint32_t g_cardStamp = 0;  // the message the last card was for
 
 // Called from the fiber: a waiting card goes in when the queue is idle (no card up, none queued).
 void cardStep()
 {
     const uint64_t m = g_mgr.load();
-    if (!m)
+    if (!m || (!g_cardPushed && !g_card.since))
         return;
+    if (!cardsStillThere(m)) {
+        g_cardPushed = 0;
+        say("notification cards: the card manager is gone: looking for it again");
+        findCardsAgain();
+        return;
+    }
     const uint64_t q = rd<uint64_t>(m + 0x60);
     const uint64_t arr = ptr(q) ? rd<uint64_t>(q + 8) : 0;
     if (g_cardPushed) {
@@ -963,11 +1073,13 @@ void cardStep()
             wr<uint32_t>(q + 0x24, 0);
             wr<uint8_t>(m + 0x68, 0);
             g_cardPushed = 0;
-            say("the card did not come up: queue put back");
+            g_card = g_cardUp;  // the 2 minutes go on from its first time
+            g_cardNotBefore = GetTickCount64() + 5000;
+            say("the card did not come up: queue put back, again in 5 s");
         }
         return;
     }
-    if (!g_card.since)
+    if (!g_card.since || GetTickCount64() < g_cardNotBefore)
         return;
     if (GetTickCount64() - g_card.since > 120000) {
         g_card.since = 0;
@@ -998,11 +1110,11 @@ void cardStep()
     // allocation may collect or move what nothing holds yet
     const char* failed = inHeap(arr, [](void* u) -> const char* {
         const uint64_t rec = *static_cast<uint64_t*>(u);
-        const uint64_t box = newObject(g_act.box);
+        const uint64_t box = newObject(g_act.box, kActionsBox);
         if (!box)
             return "box";
         storeRef(rec + 0x08, box);
-        const uint64_t list = newObject(g_act.list);
+        const uint64_t list = newObject(g_act.list, kActionsList);
         if (!list)
             return "list";
         storeRef(rd<uint64_t>(rec + 0x08) + 8, list);
@@ -1020,6 +1132,7 @@ void cardStep()
     }
     wr<uint32_t>(q + 0x24, 1);
     wr<uint8_t>(m + 0x68, 1);
+    g_cardUp = g_card;
     g_card.since = 0;
     g_cardPushed = GetTickCount64();
     if (!scheduleTick(m, 400)) {
@@ -1034,6 +1147,7 @@ void cardStep()
 
 // ---- the fiber
 uint64_t g_lastList = 0;
+uint32_t g_load = 0;  // the story load the script last spoke of
 uint32_t g_lastVersion = 0;
 int g_fails = 0;
 
@@ -1047,25 +1161,8 @@ void step()
     List l;
     if (!readList(app, kRowsField, l) || !l.size)
         return;
-    if (!g_scanned) {
-        g_scanned = true;
-        const uint64_t w = wrapperAt(l, 0);
-        g_cls.wrapper = rd<uint64_t>(w);
-        g_cls.row = rd<uint64_t>(itemAt(l, 0));
-        g_cls.list = rd<uint64_t>(l.list);
-        g_cls.message = findClass(g_cls.row, kMessageClass);
-        g_cls.textPart = findClass(g_cls.row, kTextPartClass);
-        g_cls.pinPart = findClass(g_cls.row, kPinPartClass);
-        if (!g_cls.pinPart)
-            say("class of the map pin not found: messages without pins");
-        say("classes: message %s, text part %s", g_cls.message ? "found" : "NOT found",
-            g_cls.textPart ? "found" : "NOT found");
-        if (classOf(itemAt(l, 0)) != kRowClass || classOf(w) != kWrapperClass || !g_cls.message || !g_cls.textPart) {
-            say("the app is not as expected: off until the game restarts");
-            g_off = true;
-            return;
-        }
-    }
+    if (!takeClasses(l))
+        return;
     chat(app);
     if (g_off)
         return;
@@ -1134,6 +1231,16 @@ void VISE_CALL onWant(void*, vise_str_view_t, vise_str_view_t payload)
         std::snprintf(k, sizeof(k), "x%d", i + 1);
         w.expired[i] = number(s, k) ? 1 : 0;
     }
+    const uint32_t load = number(s, "load");
+    if (load != g_load) {  // another story save, or the same one again: the cards' manager may be a new one
+        if (g_load || g_mgr.load())
+            findCardsAgain();
+        g_load = load;
+        g_cardPushed = 0;
+        g_lastList = g_filled = 0;  // a new app's lists can stand where the old one's stood
+        g_badRow = 0;
+        g_fails = 0;
+    }
     if (std::memcmp(&w, &g_want, sizeof(w)) == 0)
         return;
     if (w.anchor && w.stamp == number(s, "anchor_stamp") && g_anchorStamp != w.stamp) {
@@ -1146,6 +1253,8 @@ void VISE_CALL onWant(void*, vise_str_view_t, vise_str_view_t payload)
     if (w.unread && w.preview && w.stamp && w.stamp != g_cardStamp && w.stamp != number(s, "anchor_stamp")) {
         g_cardStamp = w.stamp;
         g_card = Card{w.name, w.preview, GetTickCount64()};
+        if (g_mgr.load())
+            findCardsAgain();  // looked up afresh for each card: right after a load the old one can still be about
     }
     g_want = w;
     g_wantNew = true;
@@ -1198,7 +1307,8 @@ extern "C" __declspec(dllexport) vise_status_t VISE_CALL vise_plugin_init(const 
     host->subscribe_event(host->ctx, {ev, std::strlen(ev)}, &onWant, nullptr, &g_sub);
     host->register_script(host->ctx, &fiber, nullptr, &g_fiber);
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (g_stop)
+    g_again = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (g_stop && g_again)
         g_finder = CreateThread(nullptr, 0, &finder, nullptr, 0, nullptr);
     say("loaded %s", kVersion);
     return VISE_OK;
@@ -1219,5 +1329,9 @@ extern "C" __declspec(dllexport) void VISE_CALL vise_plugin_shutdown(const vise_
     if (g_stop) {
         CloseHandle(g_stop);
         g_stop = nullptr;
+    }
+    if (g_again) {
+        CloseHandle(g_again);
+        g_again = nullptr;
     }
 }

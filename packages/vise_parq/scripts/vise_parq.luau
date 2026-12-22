@@ -7,7 +7,7 @@
 local Core = require("@/vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.4.0"
+local VERSION = "0.4.1"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -110,6 +110,16 @@ local function coords(h: string): (number?, number?, number?)
         return x, y, z
     end
     return nil, nil, nil
+end
+
+-- Is this blip still ours? A story load takes every blip away, and its number can then be another's.
+type Blip = { id: number, x: number, y: number, z: number }
+local function blip_there(b: Blip): boolean
+    local ok, x, y = call("MAP::GET_BLIP_COORDS", "i32->v3", b.id)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then
+        return true -- not to be told: left as it is
+    end
+    return math.abs(x - b.x) < 1.5 and math.abs(y - b.y) < 1.5
 end
 
 -- ------------------------------------------------------------------ the game's font, languages
@@ -1672,14 +1682,15 @@ do
     local sms_sent_at = -100.0
     local sms_day: number? = nil -- the day sent last: a new day is sent at once
     local sms_named = false
-    local sms_pins: { [string]: number } = {} -- special offer id -> the blip its map pin points to
+    local sms_pins: { [string]: Blip } = {} -- special offer id -> the blip its map pin points to
 
     -- the pin's blip: at a bay of the offer that is still for sale
     local function sms_pin(id: string, e: any): number
         local have = sms_pins[id]
-        if have then
-            return have
+        if have and blip_there(have) then
+            return have.id
         end
+        sms_pins[id] = nil -- none yet, or gone with a story load: a new one
         local at: Core.Bay? = nil
         for _, k in e.group.keys do
             local b = Core.bay(k)
@@ -1694,7 +1705,7 @@ do
         end
         local ok, h = call("MAP::BLIP_ADD_FOR_COORDS", "u32,v3->i32", today.pin_style(), at.x, at.y, at.z + 0.1)
         if ok and type(h) == "number" and h ~= 0 then
-            sms_pins[id] = h
+            sms_pins[id] = { id = h, x = at.x, y = at.y, z = at.z + 0.1 }
             return h
         end
         log_once("smspin", "the map pin's blip was not made (" .. tostring(h) .. ")")
@@ -1703,10 +1714,12 @@ do
 
     -- pins of offers that are over go (their messages show "Map Pin Expired")
     local function sms_pins_drop(on: { [string]: any })
-        for id, h in sms_pins do
-            if not on[id] then
+        for id, pin in sms_pins do
+            if not on[id] and not blip_there(pin) then
+                sms_pins[id] = nil
+            elseif not on[id] then
                 local b = buffer.create(4)
-                buffer.writei32(b, 0, h)
+                buffer.writei32(b, 0, pin.id)
                 local ok = call("MAP::REMOVE_BLIP", "buf->", b)
                 if ok and buffer.readi32(b, 0) == 0 then
                     sms_pins[id] = nil
@@ -1743,7 +1756,7 @@ do
         end
         local list = Core.sms_list(sv.seed, today.day :: number, owned)
         local p: { [string]: any } = { name = SMS_NAME, n = #list, stamp = 0, preview = 0, unread = false,
-            anchor = sv.sms.anchor, anchor_stamp = sv.sms.astamp }
+            anchor = sv.sms.anchor, anchor_stamp = sv.sms.astamp, load = gen or 0 }
         local on = Core.specials(sv.seed, today.day :: number)
         sms_pins_drop(on)
         for i, m in list do
@@ -3201,9 +3214,9 @@ local blip_kinds = {
     sale = { image = "vise_parq/assets/vise_parq_blip_sale.png", style = nil :: number?, sprite = nil :: number?, tried = false },
     mine = { image = "vise_parq/assets/vise_parq_blip_mine.png", style = nil :: number?, sprite = nil :: number?, tried = false },
 }
-local bay_blips: { [string]: { id: number, kind: string } } = {} -- bay key -> its blip
+local bay_blips: { [string]: { at: Blip, kind: string } } = {} -- bay key -> its blip
 local map_state = { row = nil :: number?, tried = false } -- the pause map's filter row "Parq" both kinds are listed under
-local blips_dead: { { id: number, tries: number } } = {}
+local blips_dead: { { at: Blip, tries: number } } = {}
 
 local function blip_style(kind: string): number
     local k = blip_kinds[kind]
@@ -3240,18 +3253,21 @@ today.pin_style = function(): number
     return blip_style("sale")
 end
 
-local function blip_drop(id: number)
+local function blip_drop(at: Blip)
+    if not blip_there(at) then
+        return
+    end
     local b = buffer.create(4)
-    buffer.writei32(b, 0, id)
+    buffer.writei32(b, 0, at.id)
     local ok = call("MAP::REMOVE_BLIP", "buf->", b)
     if not (ok and buffer.readi32(b, 0) == 0) then
-        table.insert(blips_dead, { id = id, tries = 0 }) -- the game lets only the script that made it remove it: again later
+        table.insert(blips_dead, { at = at, tries = 0 }) -- the game lets only the script that made it remove it: again later
     end
 end
 
 local function blips_clear()
     for k, bl in bay_blips do
-        blip_drop(bl.id)
+        blip_drop(bl.at)
         bay_blips[k] = nil
     end
 end
@@ -3260,11 +3276,15 @@ local function markers_update(ped: string)
     marker_list = {}
     for i = #blips_dead, 1, -1 do
         local d = blips_dead[i]
-        local b = buffer.create(4)
-        buffer.writei32(b, 0, d.id)
-        local ok = call("MAP::REMOVE_BLIP", "buf->", b)
+        local gone = not blip_there(d.at)
+        if not gone then
+            local b = buffer.create(4)
+            buffer.writei32(b, 0, d.at.id)
+            local ok = call("MAP::REMOVE_BLIP", "buf->", b)
+            gone = ok and buffer.readi32(b, 0) == 0
+        end
         d.tries += 1
-        if (ok and buffer.readi32(b, 0) == 0) or d.tries > 40 then
+        if gone or d.tries > 40 then
             table.remove(blips_dead, i)
         end
     end
@@ -3298,8 +3318,8 @@ local function markers_update(ped: string)
         end
     end
     for k, bl in bay_blips do
-        if want[k] == nil or want[k].kind ~= bl.kind then
-            blip_drop(bl.id)
+        if want[k] == nil or want[k].kind ~= bl.kind or not blip_there(bl.at) then
+            blip_drop(bl.at)
             bay_blips[k] = nil
         end
     end
@@ -3308,7 +3328,7 @@ local function markers_update(ped: string)
             local b = w.b
             local ok, id = call("MAP::BLIP_ADD_FOR_COORDS", "u32,v3->i32", blip_style(w.kind), b.x, b.y, b.z + 0.1)
             if ok and type(id) == "number" and id ~= 0 then
-                bay_blips[k] = { id = id, kind = w.kind }
+                bay_blips[k] = { at = { id = id, x = b.x, y = b.y, z = b.z + 0.1 }, kind = w.kind }
             else
                 log_once("blipfail", "the bay blip was not made (" .. tostring(id) .. ")")
             end

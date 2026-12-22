@@ -135,6 +135,29 @@ do
     local lay = Core.garage_layout(ov, function() return 1.5 end)
     check(string.match(lay, "^0|0,[%-%d.]+,[%-%d.]+,[%-%d.]+,1%.5000|1,") ~= nil and string.find(lay, ";1|0,", 1, true) ~= nil, "garage layout")
     check(Core.garage_of(ov, 4) == 0 and Core.garage_of(ov, 9) == 1 and Core.garage_of(ov, 5) == nil, "garage of a car park")
+    -- the garage you are at goes by your bays: found at every bay there is, however far from the car park's middle
+    local missed, wide = 0, 0
+    for p = 1, #Core.PARKS do
+        for _, bb in Core.bays(p) do
+            local one = { seed = 1, bays = { { key = bb.key, paid = 0, plate_on = false, g = 0, s = 0 } } } :: any
+            if Core.garage_park(one, nil, bb.x, bb.y) ~= p then missed += 1 end
+            if #string.split(string.split(Core.garage_layout(one, function() return 0 end), "|")[2], ",") == 6 then wide += 1 end
+        end
+    end
+    check(missed == 0, "the garage is found at every bay: " .. missed .. " missed")
+    check(wide == 253, "the 253 bays deeper than usual say how deep they are: " .. wide)
+    local b4, b9 = Core.bays(4)[1], Core.bays(9)[2]
+    check(Core.garage_park(ov, nil, b4.x + 5000, b4.y + 9000) == nil, "far away: at no garage")
+    check(Core.garage_park(ov, 9, b4.x, b4.y) == 4 and Core.garage_park(ov, 4, b9.x, b9.y) == 9, "at a bay of another car park: that one")
+    check(Core.garage_park({ seed = 1, bays = {} } :: any, 4, b4.x, b4.y) == nil, "no bays: no garage")
+    -- it stays until you are 100 m from both your bay and the middle, and comes at 70
+    local pk = Core.PARKS[4]
+    local dx, dy = b4.x - pk.x, b4.y - pk.y
+    local len = math.sqrt(dx * dx + dy * dy)
+    local ux, uy = dx / len, dy / len
+    local solo = { seed = 1, bays = { { key = b4.key, paid = 0, plate_on = false, g = 0, s = 0 } } } :: any
+    local function out(m: number, was: number?) return Core.garage_park(solo, was, b4.x + ux * m, b4.y + uy * m) end
+    check(out(60, nil) == 4 and out(85, nil) == nil and out(85, 4) == 4 and out(110, 4) == nil, "comes at 70 m, leaves at 100 m")
 end
 check(#Core.decode_save("junk", 5).bays == 0, "junk gives a fresh save")
 -- plates

@@ -7,7 +7,7 @@
 local Core = require("@/vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.4.2"
+local VERSION = "0.4.3"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"
@@ -1359,19 +1359,11 @@ end
 local garage_sent, garage_sent_at = "", -100.0
 local garage_in: number? = nil
 local held_sent, held_key, held_at = "", "", -100.0
-local function garage_step(np: number?, nd: number, x: number, y: number)
-    if np and nd < 70 then
-        if garage_park ~= np then
-            garage_since = clock
-        end
-        garage_park = np
-    elseif garage_park then
-        local gp = Core.PARKS[garage_park]
-        if gp == nil or Core.dist2d(x, y, gp.x, gp.y) > 100 then
-            garage_park = nil
-        end
+local function garage_step(x: number, y: number)
+    local park = Core.garage_park(sv, garage_park, x, y)
+    if park ~= garage_park then
+        garage_park, garage_since = park, clock
     end
-    local park = garage_park
     local lay = Core.garage_layout(sv, car_heading, car_spot)
     local hk = lay .. "/" .. tostring(sv.seed) .. "/" .. tostring(today.day) -- (the offers change with the game's day)
     if hk ~= held_key then
@@ -1612,12 +1604,12 @@ local function world_step(ped: string)
     end
     local np, nd = Core.nearest_park(x, y)
     in_park = if np and nd < 70 then np else nil
-    garage_step(np, nd, x, y)
+    garage_step(x, y)
     assign_timer -= 0.5
     if assign_timer <= 0 then
         assign_timer = 1
         books_step(ped)
-        bays_step(in_park, x, y, z)
+        bays_step(garage_park or in_park, x, y, z)
         cars_step(ped)
     end
 end

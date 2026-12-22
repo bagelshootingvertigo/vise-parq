@@ -163,10 +163,10 @@ The game must be closed: while it runs, the files are locked.
 5. Start the game through VISE. `vise.log` (next to the runner) should show:
 
    ```
-   vise-parq-garage: loaded 0.3.5 on game build 1.0.2.1
+   vise-parq-garage: loaded 0.3.6 on game build 1.0.2.1
    vise-plate: loaded 0.2.2, title 1.0.2.1 found
-   vise-parq-sms: loaded 0.2.8
-   vise_parq: 0.4.2 loaded: 80 car parks
+   vise-parq-sms: loaded 0.2.9
+   vise_parq: 0.4.3 loaded: 80 car parks
    vise_parq: phone icon added
    ```
 

@@ -794,7 +794,11 @@ function Core.garage_layout(sv: Save, heading: (Bay) -> number, spot: ((Bay) -> 
             if spot then
                 x, y = spot(b)
             end
-            table.insert(l, string.format("%d,%.2f,%.2f,%.2f,%.4f", o.s, x, y, b.z, heading(b)))
+            local at = string.format("%d,%.2f,%.2f,%.2f,%.4f", o.s, x, y, b.z, heading(b))
+            if b.d > 3.5 then
+                at ..= string.format(",%.2f", b.d) -- a deep bay: how far from there a car still stands in it
+            end
+            table.insert(l, at)
         end
     end
     local out = {}
@@ -806,6 +810,41 @@ function Core.garage_layout(sv: Save, heading: (Bay) -> number, spot: ((Bay) -> 
         end
     end
     return table.concat(out, ";")
+end
+
+-- The car park whose garage you are at: `was` is the one so far. Your bays count, not the car park's middle: in
+-- long car parks many bays are further than 70 m from it, or nearer to the middle of the next one. One garage at a
+-- time (as the game): it stays until you leave, or stand at your bays of another car park.
+function Core.garage_park(sv: Save, was: number?, x: number, y: number): number?
+    local near: { [number]: number } = {} -- car park -> metres to your nearest bay there
+    local best: number? = nil
+    for _, o in sv.bays do
+        local b = Core.bay(o.key)
+        if b then
+            local d = Core.dist2d(x, y, b.x, b.y)
+            if d < (near[b.park] or math.huge) then
+                near[b.park] = d
+            end
+        end
+    end
+    for p, d in near do
+        if best == nil or d < near[best] or (d == near[best] and p < best) then
+            best = p
+        end
+    end
+    if best == nil then
+        return nil
+    end
+    local at = near[best]
+    if was and near[was] and best ~= was and at >= 12 then
+        local w = Parks[was]
+        if near[was] < 100 or Core.dist2d(x, y, w.x, w.y) < 100 then
+            return was
+        end
+    end
+    local c = Parks[best]
+    local far = if best == was then 100 else 70
+    return if at < far or Core.dist2d(x, y, c.x, c.y) < far then best else nil
 end
 
 -- The garage of a car park, if the player has bays there.

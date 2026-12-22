@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <unordered_map>
 #include <vector>
 #include <cstdarg>
@@ -41,7 +42,7 @@
 namespace {
 
 constexpr const char* kName = "vise-parq-sms";
-constexpr const char* kVersion = "0.2.8";
+constexpr const char* kVersion = "0.2.9";
 constexpr uint32_t kBuild = 1794606036;  // COFF timestamp of game_scarlett_master.exe 1.0.2.1
 
 // ---- the game (1.0.2.1), each function checked by its first bytes
@@ -921,6 +922,32 @@ bool takeActionClasses(uint64_t box, ActionClasses& act)
     return true;
 }
 
+// Which memory can be read, asked from Windows once per area. The search below meets many numbers that only look like
+// addresses. Reading them to see costs a caught fault each: thousands of them, slow above all under Wine and Proton,
+// and the runner logs every one.
+struct Readable {
+    struct Area {
+        uint64_t start;
+        bool ok;
+    };
+    std::map<uint64_t, Area> areas;  // by where they end
+    bool operator()(uint64_t a, size_t n)
+    {
+        auto it = areas.upper_bound(a);
+        if (it == areas.end() || a < it->second.start) {
+            MEMORY_BASIC_INFORMATION m{};
+            if (!VirtualQuery(reinterpret_cast<void*>(a), &m, sizeof(m)) || !m.RegionSize)
+                return false;
+            const uint64_t start = reinterpret_cast<uint64_t>(m.BaseAddress);
+            const DWORD prot = m.Protect & 0xFF;
+            const bool ok = m.State == MEM_COMMIT && prot != 0 && prot != PAGE_NOACCESS && prot != PAGE_EXECUTE &&
+                            !(m.Protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE));
+            it = areas.insert_or_assign(start + m.RegionSize, Area{start, ok}).first;
+        }
+        return it->second.ok && a + n <= it->first;
+    }
+};
+
 // The service lives in the script runtime's memory (the 4 GB the script heaps are cut from): its objects start with
 // their class, which lies outside it and whose +0x10 is the type hash.
 uint64_t findManager(uint64_t& service)
@@ -931,6 +958,7 @@ uint64_t findManager(uint64_t& service)
     const uint64_t arena = old & ~uint64_t(0xFFFFFFF), end = arena + 0x100000000ull;
     MEMORY_BASIC_INFORMATION mbi{};
     std::unordered_map<uint64_t, bool> klass;
+    Readable readable;
     std::vector<uint8_t> buf;
     uint64_t found = 0;
     ActionClasses act;
@@ -951,7 +979,7 @@ uint64_t findManager(uint64_t& service)
                 continue;
             auto it = klass.find(v);
             if (it == klass.end()) {
-                const uint64_t type = rd<uint64_t>(v + 0x10);
+                const uint64_t type = readable(v + 0x10, 8) ? rd<uint64_t>(v + 0x10) : 0;
                 it = klass.emplace(v, type == kServiceType || type == kActionsType).first;
             }
             if (!it->second)

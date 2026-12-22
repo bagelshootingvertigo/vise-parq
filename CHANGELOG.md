@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3-alpha
+
+### Bug fixes
+
+- **Cars are put away after loading far from home:** after loading a save, Parq's garages did nothing until you had been near one of the game's own garages once. Until then a car left in your bay was not put away: no `parked` message, the map kept its last-car icon, and the car could be gone later.
+- **After changing the character:** putting cars away could fail in the same way until you had been near one of the game's own garages again.
+- **Bays far from the middle of their car park:** Parq recognised a car park only within 70 m of its middle, and 994 of its 14,157 bays are further away or nearer to the next car park. Now your bays count, not the middle.
+- **Deep bays:** in bays that are deeper than usual, a car right at the front or the back was not put away.
+- **No more flood of `first-chance exception 0xc0000005 at vise-parq-sms.asi` lines:** while Parq looked for the game's notification cards, it tried many numbers that only looked like memory addresses. Every wrong one was caught, so nothing crashed, but the runner logged them (over 2 million in one player's session on Linux) and each one cost time. Parq now asks Windows which memory is there before it reads, so the wrong ones are skipped and the search is much faster.
+- New plugin versions: `vise-parq-garage` 0.3.6, `vise-parq-sms` 0.2.9. `vise-plate` is unchanged.
+
 ## 0.4.2-alpha
 
 ### New

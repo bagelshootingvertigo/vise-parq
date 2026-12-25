@@ -1,4 +1,8 @@
 -- run from packages/vise_parq/scripts: our modules in lib/ (the package form "@/name" is the same file)
+-- VISE opens no utf8, os or debug library: without them here too, a use of one fails in the test and not in the game.
+utf8 = nil :: any
+os = nil :: any
+debug = nil :: any
 local plain_require = require
 require = function(name: string) return plain_require((string.gsub(name, "^@/", ""))) end
 local Core = require("@/vise_parq_core")
@@ -165,7 +169,7 @@ check(Core.plate("51BD3D233BD5DCC1") ~= nil, "plate lookup") check(Core.plate("C
 -- language
 check(Core.language_from_game(Core.joaat("de")) == "de" and Core.language_from_game(Core.joaat("ja")) == "ja", "language hashes")
 for code, l in Core.LANGS do for key in Core.LANGS.en do check(l[key] ~= nil, code .. " has " .. key) end end
-check(Core.cap("for sale") == "For sale" and Core.cap("à vendre") == "À vendre" and Core.cap("продаётся") == "Продаётся" and Core.cap("販売中") == "販売中" and Core.cap("") == "", "a capital at the start of a line")
+check(Core.cap("for sale") == "For sale" and Core.cap("à vendre") == "À vendre" and Core.cap("продаётся") == "Продаётся" and Core.cap("販売中") == "販売中" and Core.cap("") == "" and Core.cap("ёлка") == "Ёлка" and Core.cap("ярд") == "Ярд" and Core.cap("÷") == "÷" and Core.cap("\xC3") == "\xC3" and Core.cap("Ab") == "Ab", "a capital at the start of a line")
 Core.set_language("de") check(Core.tr("spot", 14) == "Platz 14", "words")
 check(Core.format_price(125000) == "$125,000", "price text")
 -- the agent's voice: every language has every list, each as long as the English one; a bay keeps its line

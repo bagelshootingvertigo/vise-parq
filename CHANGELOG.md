@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4-alpha
+
+### Bug fixes
+
+- **The app opens again, and cars are put away again:** when you walked or drove into a bay with a permanent offer while the app was closed, Parq's script stopped with an error (`attempt to index nil with 'codepoint'` in `vise.log`). From then on the app did not open and cars were not put away, until you restarted the game. In Parq since 0.3.9.
+- The plugins are unchanged.
+
 ## 0.4.3-alpha
 
 ### Bug fixes

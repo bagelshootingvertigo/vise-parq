@@ -7,7 +7,7 @@
 local Core = require("@/vise_parq_core")
 local Draw = require("ui_kit_draw")
 
-local VERSION = "0.4.3"
+local VERSION = "0.4.4"
 local APP_NAME = "vise_parq"
 local SAVE_NAME = "vise_spothog" -- the name in the story saves since SpotHog: kept, so the bays bought then stay
 local STORE_KEY = "save"

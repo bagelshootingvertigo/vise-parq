@@ -1,5 +1,9 @@
 -- Runs packages/vise_parq/scripts/vise_parq.luau against a fake VISE and a fake world: the phone icon, opening the app in a
 -- bay for sale, buying it, the car parked there and its plate on the sign, the pages, selling, the save.
+-- VISE opens no utf8, os or debug library: without them here too, a use of one fails in the test and not in the game.
+utf8 = nil :: any
+os = nil :: any
+debug = nil :: any
 local VERBOSE = false
 -- A runner that counts a tick's steps as VISE does (loops and calls; VISE stops the script at 120000) gives them here.
 local STEPS = (_G :: any).__steps

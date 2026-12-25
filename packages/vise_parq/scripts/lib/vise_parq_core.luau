@@ -1313,10 +1313,17 @@ function Core.set_language(code: string): string
 end
 
 -- The first letter as a capital (Latin and Cyrillic; other scripts have none): "for sale" at the start of a line.
+-- UTF-8 by hand: VISE's Luau has no utf8 library.
 function Core.cap(s: string): string
-    local ok, c = pcall(utf8.codepoint, s, 1)
-    if not ok or type(c) ~= "number" then
+    local a, b = string.byte(s, 1, 2)
+    if a == nil then
         return s
+    end
+    local c, len = a, 1
+    if a >= 0xC2 and a <= 0xDF and b ~= nil and b >= 0x80 and b <= 0xBF then
+        c, len = (a - 0xC0) * 64 + (b - 0x80), 2
+    elseif a >= 0x80 then
+        return s -- three bytes or more: no such letters there
     end
     local u = c
     if (c >= 0x61 and c <= 0x7A) or (c >= 0xE0 and c <= 0xFE and c ~= 0xF7) or (c >= 0x430 and c <= 0x44F) then
@@ -1327,7 +1334,8 @@ function Core.cap(s: string): string
     if u == c then
         return s
     end
-    return utf8.char(u) .. string.sub(s, utf8.offset(s, 2) or #s + 1)
+    local first = if u < 0x80 then string.char(u) else string.char(0xC0 + u // 64, 0x80 + u % 64)
+    return first .. string.sub(s, len + 1)
 end
 
 function Core.tr(key: string, ...: any): string
